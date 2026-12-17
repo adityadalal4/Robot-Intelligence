@@ -3,6 +3,126 @@
 
 <!--END-->
 
+# Robot Intelligence: ALOHA Box Stacking with ACT
+
+**A new bimanual manipulation task in MuJoCo, a scripted expert that demonstrates it, and an imitation-learning
+pipeline that trains an ACT policy on those demonstrations with Hugging Face LeRobot.**
+
+<a href="https://colab.research.google.com/github/adityadalal4/Robot-Intelligence/blob/main/aloha_stack_colab.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![MuJoCo](https://img.shields.io/badge/MuJoCo-dm__control-1f6feb)
+![LeRobot](https://img.shields.io/badge/%F0%9F%A4%97%20LeRobot-ACT-ffcc4d)
+
+<p align="center">
+  <img src="assets/stack_demo.gif" alt="Simulated ALOHA robot: the right arm picks up the small red box and places it on top of the large blue box" width="560">
+  <br><sub>Scripted expert demonstration (seed 0), replayed in joint space. It ends with reward 4: the red box is resting on the blue box.</sub>
+</p>
+
+## The task
+
+The ALOHA robot has two ViperX 300s arms. Its **right arm must pick up a small red box (4 cm cube) and place it on top
+of a large blue box (7 × 7 × 5 cm)**, and the blue box must stay on the table underneath. Both boxes start at random
+positions each episode.
+
+| Reward | Meaning |
+| :---: | --- |
+| 1 | A gripper finger touches the small box |
+| 2 | The small box is lifted off the table |
+| 3 | The small box touches the large box |
+| **4** | **Success:** the small box rests on the large box with the gripper released, and the large box is still on the table |
+
+The task runs at 50 Hz, with 400 steps (8 s) per episode. The policy observes a 640×480 top-camera image and the 14
+joint positions, and it outputs 14 joint targets (6 joints and a gripper per arm). The environment is registered as
+`gym_aloha/AlohaStack-v0` and has the same interface as `gym-aloha`, so LeRobot's `--env.type=aloha` drives it
+unchanged.
+
+## How it works
+
+```
+random box layout ─► scripted expert (end-effector space) ─► joint trajectory ─► replay with camera ─► keep successes
+                                                                                         │
+             evaluate in AlohaStack-v0 ◄── train ACT (LeRobot) ◄── LeRobot dataset ◄─────┘
+```
+
+1. **Scene.** `assets.py` reuses the ALOHA robot model from `gym-aloha` and adds the two boxes (with free joints,
+   friction and mass). It writes two scenes: a joint-controlled one for the policy, and an end-effector one where
+   mocap bodies are welded to the grippers, for the expert.
+2. **Scripted expert.** `scripted_policy.py` moves the right gripper through waypoints: above the small box, down,
+   close, lift, over the large box, lower, release, retreat. The gripper is tilted 60° down, as in the original ACT
+   scripted policies. The expert is **closed-loop**: at three points during placement it measures where the box
+   actually sits in the hand and re-aims, so the *box*, not the gripper, lands centered even if it slipped.
+3. **Demonstrations.** `record_demos.py` runs the expert in end-effector space and records the joint trajectory.
+   It then replays that trajectory in the joint-controlled scene while rendering the camera, which is exactly what
+   the policy will control. An episode is kept only if the replay also ends in success. Gripper actions use the
+   commanded rather than the measured position, as in ACT.
+4. **Dataset.** `to_lerobot.py` converts the episodes into a LeRobot dataset: top-camera video plus 14-D state and
+   action at 50 fps, with the language instruction *"Put the small red box on top of the large blue box."*
+5. **Policy.** An **ACT** (Action Chunking with Transformers) policy is trained with `lerobot-train`, then evaluated
+   in the stacking environment with `eval_policy.py`. That script registers the environment and then hands
+   everything to `lerobot-eval`.
+
+**Scripted expert success:** 44 of 50 random layouts in end-effector mode. Failed episodes are skipped
+automatically when recording, so the dataset holds successful demonstrations only.
+
+## Quick start
+
+The easiest way to run everything is the **[Colab notebook](https://colab.research.google.com/github/adityadalal4/Robot-Intelligence/blob/main/aloha_stack_colab.ipynb)**
+(a T4 GPU is enough). It installs LeRobot, records 50 demos, builds the dataset, trains ACT with checkpoints saved
+to Google Drive, and evaluates.
+
+To run locally (Python 3.12, tested with LeRobot 0.7.1):
+
+```bash
+pip install "lerobot[aloha,training]"
+export MUJOCO_GL=egl            # or osmesa on machines without a GPU
+
+python scripts/record_demos.py --n 50 --out demos
+python scripts/to_lerobot.py --demos demos --root datasets/aloha_stack
+
+lerobot-train --dataset.repo_id=local/aloha_stack --dataset.root=datasets/aloha_stack \
+  --policy.type=act --policy.device=cuda --policy.push_to_hub=false \
+  --steps=50000 --batch_size=8 --save_freq=10000 --output_dir=outputs/train/act_aloha_stack
+
+python scripts/eval_policy.py \
+  --policy.path=outputs/train/act_aloha_stack/checkpoints/last/pretrained_model \
+  --env.type=aloha --env.task=AlohaStack-v0 --eval.n_episodes=10 --eval.batch_size=1 \
+  --eval.use_async_envs=false --policy.device=cuda --output_dir=outputs/eval/act_aloha_stack
+```
+
+Use the environment directly from Python:
+
+```python
+import gymnasium as gym
+import aloha_stack                      # registers AlohaStack-v0
+
+env = gym.make("gym_aloha/AlohaStack-v0", obs_type="pixels_agent_pos")
+obs, info = env.reset(seed=0)
+obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+```
+
+## Repository layout
+
+| Path | What it does |
+| --- | --- |
+| [`aloha_stack/assets.py`](aloha_stack/assets.py) | Builds the MuJoCo scenes: ALOHA robot plus the two boxes |
+| [`aloha_stack/tasks.py`](aloha_stack/tasks.py) | Joint and end-effector control tasks, the 0–4 reward, random box layouts |
+| [`aloha_stack/env.py`](aloha_stack/env.py) | Gymnasium environment `gym_aloha/AlohaStack-v0` |
+| [`aloha_stack/scripted_policy.py`](aloha_stack/scripted_policy.py) | Closed-loop scripted expert that generates demonstrations |
+| [`scripts/record_demos.py`](scripts/record_demos.py) | Expert → joint trajectory → camera replay → keep successes only |
+| [`scripts/to_lerobot.py`](scripts/to_lerobot.py) | Recorded demos → LeRobot dataset |
+| [`scripts/eval_policy.py`](scripts/eval_policy.py) | Runs `lerobot-eval` on the custom environment |
+| [`aloha_stack_colab.ipynb`](aloha_stack_colab.ipynb) | End-to-end pipeline on Colab |
+| [`ACT.ipynb`](ACT.ipynb) | Getting started: sets up LeRobot and `gym-aloha`, and evaluates the pretrained ACT policy on the built-in cube-transfer task |
+| [`readme.py`](readme.py) | Refreshes the stats section at the bottom of this README every day (GitHub Actions) |
+
+## Acknowledgements
+
+Built on [LeRobot](https://github.com/huggingface/lerobot), [gym-aloha](https://github.com/huggingface/gym-aloha)
+and [dm_control](https://github.com/google-deepmind/dm_control). ACT and the ALOHA robot come from
+[Zhao et al., *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware*](https://tonyzhaozh.github.io/aloha/) (RSS 2023).
+
+---
+
 <!-- START -->
 **Last updated:** 2026-12-17
 
