@@ -1,8 +1,8 @@
 """Regenerate the auto-updated section of README.md.
 
 Everything between these two markers is replaced on each run:
-    <!-- AUTO-UPDATE:START -->
-    <!-- AUTO-UPDATE:END -->
+    <!-- START -->
+    <!-- END -->
 Everything else in the README is left untouched.
 Edit build_section() to change what gets written.
 """
@@ -14,7 +14,7 @@ import subprocess
 import urllib.request
 
 README = "README.md"
-START, END = "<!-- AUTO-UPDATE:START -->", "<!-- AUTO-UPDATE:END -->"
+START, END = "<!-- START -->", "<!-- END -->"
 
 
 def git(*args):
