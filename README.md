@@ -100,6 +100,47 @@ obs, info = env.reset(seed=0)
 obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 ```
 
+## Second task: cone-cube plug and unplug through gum and bone
+
+<p align="center">
+  <img src="cone_cube/media/aloha_unplug.gif" alt="The left arm cuts and lifts off a gum flap and drills the bone; the right arm pulls the leaning cube out along its axis" width="400">
+  <img src="cone_cube/media/aloha_plug.gif" alt="The left arm cuts and lifts off the gum flap over the socket; the right arm takes the cube from its tray and inserts it along its axis" width="400"><br>
+  <sub>Scripted expert, both arms. Left: unplug. Right: plug.</sub>
+</p>
+
+[`cone_cube/`](cone_cube) is a second set of Gymnasium environments on the same ALOHA robot:
+`AlohaPlug-v0` and `AlohaUnplug-v0`.
+
+**The scene.** A cube with four curved cones on one face plugs into bone.
+
+- The bone is an upright block on the table that neither arm can pass through.
+- Two cubes stand on its top, cones pointing down into the bone.
+- The **straight cube** sits in a pocket in the bone top and must not be touched.
+- The **acute cube** leans 30° toward the straight one. It goes in and comes out along its own leaning axis.
+- One sheet of soft gum covers both cubes and the bone top.
+
+**What the robot does:**
+
+- **Unplug:** the left arm takes a scalpel from its stand and cuts the outline of a gum flap. It lifts the flap off
+  to expose the bone, then takes the drill and drills out the bone gripping the cube's cones, since the cube is a
+  tight fit. Finally the right arm pulls the cube out along its axis.
+- **Plug:** the left arm cuts and removes the flap over the socket. The right arm then takes the cube from a tray and
+  inserts it along its axis.
+
+**Results.** The scripted expert succeeds in **80/80** episodes across plug and unplug for either cube, and the
+straight cube is never touched.
+
+- Without cutting, both tasks fail.
+- Without drilling, unplug fails.
+
+The folder also has `ConeCube-v0`, a robot-free version in which a force pushes the cube into a hollow socket.
+Details are in [`cone_cube/README.md`](cone_cube/README.md).
+
+```bash
+cd cone_cube && pip install -r requirements.txt
+MUJOCO_GL=egl python scripts/scripted_plug.py --task unplug     # or --task plug; --which second
+```
+
 ## Repository layout
 
 | Path | What it does |
@@ -113,6 +154,8 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 | [`scripts/eval_policy.py`](scripts/eval_policy.py) | Runs `lerobot-eval` on the custom environment |
 | [`aloha_stack_colab.ipynb`](aloha_stack_colab.ipynb) | End-to-end pipeline on Colab |
 | [`ACT.ipynb`](ACT.ipynb) | Getting started: sets up LeRobot and `gym-aloha`, and evaluates the pretrained ACT policy on the built-in cube-transfer task |
+| [`cone_cube/cone_cube_env/aloha_env.py`](cone_cube/cone_cube_env/aloha_env.py) | Cone-cube plug / unplug on ALOHA: upright bone, gum sheet and flap, scalpel, drill, tray |
+| [`cone_cube/scripts/scripted_plug.py`](cone_cube/scripts/scripted_plug.py) | Two-arm scripted expert: cut, lift the flap, drill, plug or unplug |
 | [`readme.py`](readme.py) | Refreshes the stats section at the bottom of this README every day (GitHub Actions) |
 
 ## Acknowledgements

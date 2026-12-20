@@ -1,0 +1,6 @@
+mujoco>=3.1
+gymnasium>=1.0
+numpy>=1.22
+imageio>=2.9
+gym-aloha   # robot model for the ALOHA environments
+scipy       # convex hulls for the gum flap
