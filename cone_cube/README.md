@@ -15,7 +15,7 @@ Three environments:
 
 <p align="center">
   <img src="media/aloha_plug.gif" alt="The left arm cuts and lifts off a gum flap over the socket; the right arm takes the leaning cube from its tray and plugs it in along its axis" width="420">
-  <img src="media/aloha_unplug.gif" alt="The left arm cuts the gum flap off the leaning cube, drills the bone round its cones, and the right arm pulls it out along its axis" width="420"><br>
+  <img src="media/aloha_unplug.gif" alt="The left arm cuts the gum flap off the leaning cube, drills the bone beside it from the bone's side face, and the right arm pulls it out along its axis" width="420"><br>
   <sub>Scripted expert. Left: plug (green ghost = goal). Right: unplug.</sub>
 </p>
 
@@ -28,7 +28,8 @@ stand on its top, side by side, cones pointing down into sockets in the bone:
 - The **straight cube** stands upright and sits two bone cells (1.4 cm) deep in a pocket in the bone top. The robot
   must not touch it.
 - The **acute cube** is the one the robot plugs or unplugs. It leans 30° from vertical (`acute_deg`) toward the
-  straight cube, with its cones in the bone at that angle. It comes out and goes in along its own leaning axis, which
+  straight cube, with its cones in the bone at that angle, and is sunk a further 1.6 cm down its axis (`ACUTE_SINK`),
+  so a good part of the cube itself is in the bone. It comes out and goes in along its own leaning axis, which
   matches the right gripper's 60° tilt.
 
 | `which` | Acute cube (robot moves it) | Straight cube (must not be touched) |
@@ -48,9 +49,18 @@ scalpel, which stands in a stand on the table:
 The sheet is drawn as one piece, with dark incision lines where the blade went through. For contact it is modelled by
 hidden 5 mm cells; `info["gum_cut"]` counts the cells the blade has parted.
 
-**Bone and drill.** For unplug, the acute cube is a tight press fit in the bone. It is held fast until the bone that
-grips its cones, and the bone its curved cones would sweep through on the way out, have been drilled away. The drill
-stands in a second stand (orange handle); its bit cuts only bone (`info["bone_cut"]`, `info["cube_tight"]`).
+**Bone and drill.** For unplug, the acute cube is a tight press fit in the bone (`info["cube_tight"]`). It is held
+fast until the bone it would slide through on the way out along its axis has been drilled away: the bone pressed on its
+sides and the bone its curved cones would sweep through. Nothing else has to go, and every bone cell drilled costs a
+little reward (`info["bone_cut"]`), so the aim is to take as little bone as possible.
+
+The drill is an angled handpiece (orange handle) lying on a stand beside the bone. The left hand picks it up and bores
+straight in through the bone's **side face**, never down through the cube.
+
+**Drilling by feel.** The bone hides the cones, so the drill cannot be steered by looking at them. The observation
+carries `drill_feel`: 0 while the bit is more than 1.5 mm from any cube, rising to 3 as it closes in. If the bit
+comes within 0.2 mm of a cube, the cube is broken (`info["cube_broken"]`): −5 reward, and the episode can no longer
+succeed. Once its bone is gone the cube stays seated until both right fingers hold it.
 
 **Plug start.** For plug, the acute cube starts in a tray: a small bone block with a socket already made for it, at
 the same lean. The tray is moved up to 2 cm each way along the table (`start_offset`).
@@ -58,12 +68,13 @@ the same lean. The tray is moved up to 2 cm each way along the table (`start_off
 **What the robot does:**
 
 - Unplug: the left arm takes the scalpel and cuts the flap's outline, then puts the scalpel back. It lifts the flap
-  off and sets it down on the table, then takes the drill and drills out the bone round the cones. Finally the right
-  arm grips the cube's two side faces and pulls it out along its axis.
+  off and sets it down on the table. Then it takes the drill and bores into the bone's side face (see below). Finally
+  the right arm grips the cube's two side faces and pulls it out along its axis.
 - Plug: the left arm cuts the flap and lifts it off. The right arm then takes the cube out of its tray along its axis,
   carries it over the bone and inserts it along its axis.
 
-**Rules.** Any contact of the robot or the acute cube with the straight cube fails the episode
+**Rules.** Breaking the acute cube with the drill fails the episode. So does any contact of the robot or the acute
+cube with the straight cube
 (`info["touched_other"]`, −1 per contact step), and so does pushing the straight cube 3 mm or more
 (`info["second_moved"]`). Plug succeeds when the acute cube is within 6 mm and 0.1 rad of its leaning seated pose.
 Unplug succeeds once every one of its cone tips is 1 cm above the bone top (`info["tip_depth"]`).
@@ -75,24 +86,39 @@ env = gym.make("AlohaPlug-v0", which="second")     # or AlohaUnplug-v0; gum=Fals
 | | |
 | --- | --- |
 | **Action** (9, in [-1, 1]) | Right gripper: move by up to 1 cm per step in x, y, z; turn about the vertical by up to 0.05 rad; −1 closed … +1 open. Left gripper (points straight down): move by up to 1 cm per step in x, y, z; −1 closed … +1 open |
-| **Observation** (36) | Pinch point between the fingertips (3), gripper yaw (1), gripper opening (1), acute cube position (3), quaternion (4), velocity (3), its seated position (3) and quaternion (4), straight cube position (3) and quaternion (4), left pinch point (3), left gripper opening (1), scalpel blade tip (3) |
-| **Reward** | Dense progress toward the goal, minus a small motion cost; +10 on success |
-| **Episode** | 1200 steps at 50 Hz (24 s) with gum, else 600 |
+| **Observation** (37) | Pinch point between the fingertips (3), gripper yaw (1), gripper opening (1), acute cube position (3), quaternion (4), velocity (3), its seated position (3) and quaternion (4), straight cube position (3) and quaternion (4), left pinch point (3), left gripper opening (1), scalpel blade tip (3), drill feel (1) |
+| **Reward** | Dense progress toward the goal, minus a small motion cost, −0.005 per bone cell drilled, −5 once the cube is broken; +10 on success |
+| **Episode** | 2000 steps at 50 Hz (40 s) with gum, else 1500 |
 
-The grippers are driven through mocap bodies welded to them. `pinch_point()` is measured from the fingertip pads, so
-it already includes the arm's small sag under gravity.
+The grippers are driven through mocap bodies welded to them. Each mocap target stays within 1.5 cm of its hand
+(`LEASH`), so an arm can only push so hard. `pinch_point()` is measured from the fingertip pads, so it already
+includes the arm's small sag under gravity.
 
 **Scripted expert** (`scripts/scripted_plug.py --task plug|unplug [--which second]`) works closed-loop on the poses.
-Over the four task × `which` combinations it scored **80/80 successes**, and the straight cube was never touched.
 
-| Task | Median steps |
-| --- | --- |
-| Plug | about 500 |
-| Unplug | about 900 |
+It drills without looking into the bone. It knows only the cube's visible pose and the shape of its cones:
+
+1. From those it works out the bone the cube will slide through on the way out.
+2. It covers that bone with as few straight bores into the side face as it can. Each bore is planned to stay 5.5 mm
+   (axis to surface) clear of where the cube should be, and goes only as deep as it has to.
+3. While boring it follows the planned line. Its speed is limited by the gap to where the cube should be, and near
+   the cube no step is longer than 1.2 mm, so a step can never carry the bit past the 1.5 mm feel zone to the cube
+   without being felt.
+4. If `drill_feel` rises, the bit backs out along the same line.
+
+| Task | Successes (gum on and off, both `which`) | Cubes broken | Steps (gum / no gum) | Bone cells drilled |
+| --- | --- | --- | --- | --- |
+| Plug | 20/20 (5 random tray offsets each) | — | about 495 / 105 | 0 |
+| Unplug | 4/4 (the start is fixed, so every seed plays out the same) | 0 | about 1560 / 1170 | 255–290 |
+
+The straight cube was never touched.
+
+Plug drills nothing: its socket is already made. In unplug, most of the drilled bone is the access tunnel through the
+side face, about 30 bores. In these runs the drill never once felt a cube.
 
 These checks fail as they should:
 
-- Without cutting, plug and unplug both fail.
+- Without cutting, plug and unplug both fail. Pushed into uncut gum, the cube slips out of the hand.
 - Without drilling, unplug fails, because the cube stays tight.
 
 ## Force-controlled version (`ConeCube-v0`)

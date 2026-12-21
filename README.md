@@ -103,7 +103,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 ## Second task: cone-cube plug and unplug through gum and bone
 
 <p align="center">
-  <img src="cone_cube/media/aloha_unplug.gif" alt="The left arm cuts and lifts off a gum flap and drills the bone; the right arm pulls the leaning cube out along its axis" width="400">
+  <img src="cone_cube/media/aloha_unplug.gif" alt="The left arm cuts and lifts off a gum flap and drills into the bone's side face; the right arm pulls the leaning cube out along its axis" width="400">
   <img src="cone_cube/media/aloha_plug.gif" alt="The left arm cuts and lifts off the gum flap over the socket; the right arm takes the cube from its tray and inserts it along its axis" width="400"><br>
   <sub>Scripted expert, both arms. Left: unplug. Right: plug.</sub>
 </p>
@@ -116,19 +116,26 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 - The bone is an upright block on the table that neither arm can pass through.
 - Two cubes stand on its top, cones pointing down into the bone.
 - The **straight cube** sits in a pocket in the bone top and must not be touched.
-- The **acute cube** leans 30° toward the straight one. It goes in and comes out along its own leaning axis.
+- The **acute cube** leans 30° toward the straight one and sits deep in the bone. It goes in and comes out along its
+  own leaning axis.
 - One sheet of soft gum covers both cubes and the bone top.
 
 **What the robot does:**
 
 - **Unplug:** the left arm takes a scalpel from its stand and cuts the outline of a gum flap. It lifts the flap off
-  to expose the bone, then takes the drill and drills out the bone gripping the cube's cones, since the cube is a
-  tight fit. Finally the right arm pulls the cube out along its axis.
+  to expose the bone. Then it takes an angled drill and bores in through the bone's side face, never through the
+  cube, removing only the bone the cube would slide through on its way out. The bone hides the cones, so the drill
+  goes **by feel**: the observation includes how close the bit is to a cube's hard surface, and if the bit touches
+  the cube, the cube is broken and the episode fails. Finally the right arm pulls the cube out along its axis.
 - **Plug:** the left arm cuts and removes the flap over the socket. The right arm then takes the cube from a tray and
   inserts it along its axis.
 
-**Results.** The scripted expert succeeds in **80/80** episodes across plug and unplug for either cube, and the
-straight cube is never touched.
+**Results.** The scripted expert plans its bores from the cube's visible pose and the known shape of its cones, and
+never looks inside the bone.
+
+- Plug: 20/20, with gum on and off, for either cube, over random tray positions.
+- Unplug: every case succeeds (gum on or off, either cube), and no cube was ever broken.
+- The straight cube is never touched.
 
 - Without cutting, both tasks fail.
 - Without drilling, unplug fails.

@@ -10,9 +10,8 @@ from .geometry import Geometry
 
 if "ConeCube-v0" not in registry:
     register(id="ConeCube-v0", entry_point="cone_cube_env.env:ConeCubeEnv", max_episode_steps=500)
-    register(id="AlohaPlug-v0", entry_point="cone_cube_env.aloha_env:AlohaPlugEnv",
-             max_episode_steps=1000, kwargs={"task": "plug"})
-    register(id="AlohaUnplug-v0", entry_point="cone_cube_env.aloha_env:AlohaPlugEnv",
-             max_episode_steps=1000, kwargs={"task": "unplug"})
+    # the ALOHA environments end themselves after `max_steps` (2000 with gum, 1500 without)
+    register(id="AlohaPlug-v0", entry_point="cone_cube_env.aloha_env:AlohaPlugEnv", kwargs={"task": "plug"})
+    register(id="AlohaUnplug-v0", entry_point="cone_cube_env.aloha_env:AlohaPlugEnv", kwargs={"task": "unplug"})
 
 __all__ = ["ConeCubeEnv", "Geometry"]

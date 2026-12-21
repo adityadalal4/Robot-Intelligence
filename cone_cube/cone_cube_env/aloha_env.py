@@ -15,17 +15,19 @@ Action (9, in [-1, 1]), end-effector control of both grippers through mocap weld
     lgrip           left gripper, -1 = closed, +1 = open
 The right gripper keeps the 60° downward tilt of the ACT scripted policies; the left points straight down.
 
-Observation (36): pinch point between the fingertips (3), gripper yaw (1), gripper opening 0..1 (1), object
+Observation (37): pinch point between the fingertips (3), gripper yaw (1), gripper opening 0..1 (1), object
 position (3), object quaternion (4), object linear velocity (3), target position (3),
 target quaternion (4), second cube position (3) and quaternion (4), left pinch point (3), left gripper
-opening (1), scalpel blade tip position (3).
+opening (1), scalpel blade tip position (3), drill feel (1): what the hand holding the drill feels when
+the bit nears a cube's hard surface, 0 when it is more than `FEEL_ZONE` (1.5 mm) away, rising to 3.
+An arm's mocap target stays within `LEASH` (1.5 cm) of its hand, so an arm can only push so hard.
 
 Layout: the bone is an upright block on the table (9 cm tall; neither arm can pass through it). The two
 cone cubes stand on its top, side by side along world x, cones down in sockets in the bone. One cube
 is straight and sits two bone cells deep in a pocket in the bone top. The other, the one the robot
 works on (picked by `which`), leans `acute_deg` (30°) from vertical toward the straight one, its cones
-in the bone along that lean; it comes out and goes in along its own leaning axis, which is the right
-gripper's 60° tilt.
+in the bone along that lean and sunk a further `ACUTE_SINK` (1.6 cm) down its axis; it comes out and goes
+in along its own leaning axis, which is the right gripper's 60° tilt.
 
 Bone and gum (`gum=False` leaves the gum off): the bone is a block of
 hard cells. The gum is one continuous sheet: a 6 mm cap over each cube (top and four sides; the
@@ -34,9 +36,13 @@ feet (for plug, also over the empty socket). It is drawn as one sheet and modell
 5 mm cells. The cubes cannot pass through it; it has to be cut with the scalpel, which stands in a stand
 on the table. Cutting the outline (two cuts across the layer, either side of the moving cube's cap, or
 of the socket for plug) frees a flap (`info["flap_free"]`); it stays stuck in place until the left
-hand takes hold of it and lifts it off, which exposes the bone. For unplug the cube is tight in the
-bone: the bone its curved cones would sweep through on the way out has to be drilled away first with
-the drill from the second stand (`info["bone_cut"]`). Episodes are 1200 steps long.
+hand takes hold of it and lifts it off, which exposes the bone. For unplug the cube is a press fit in the
+bone (`info["cube_tight"]`): only the bone it would slide through on the way out along its axis (round its
+sides and in its cones' path) has to go, drilled with the angled drill that lies on a stand beside the bone
+and bores in through the bone's side face (`info["bone_cut"]` counts cells; each costs a little reward). The
+bone hides the roots, so the drill goes by feel: if the bit comes within 0.2 mm of a cube the cube is broken
+(`info["cube_broken"]`, -5 reward, no success). Once the bone is gone the cube stays seated until both right
+fingers hold it. Episodes are 2000 steps long with gum (1500 without).
 plug: the moving cube starts in a tray (a small bone block with a socket ready for it, at the same
 lean), moved by up to `start_offset` along the table.
 
@@ -74,18 +80,20 @@ GUM_CELL = 0.005         # gum cell size
 BLADE_LEN = 0.055        # scalpel blade, below its handle
 HANDLE_HALF = 0.04       # scalpel handle half length (8 cm handle)
 STAND_TOP = 0.065        # top of the scalpel stand on the table; the scalpel's collar rests on it
-STAND_XY = (-0.13, 0.66) # where the stand is (world), in the left arm's reach and out of the right arm's way
-DRILL_LEN = 0.09         # bone drill: bit below its handle
-DRILL_STAND_TOP = 0.095  # its stand: taller, for the longer bit
-DRILL_XY = (-0.13, 0.77) # next to the scalpel's, further from the arm's way
+STAND_XY = (-0.28, 0.34) # where the stand is (world): in front of the bone, beside the drill, in the left arm's reach
+DRILL_LEN = 0.085        # bone drill (an angled handpiece): bit sticking out sideways (+y) from its handle's head
+DRILL_STAND_TOP = 0.06   # its stand, in front of the bone: the drill lies on it, handle along x, bit toward the bone
+DRILL_XY = {1: (-0.12, 0.34), -1: (-0.12, 0.66)}   # its stand: in front of the bone (bit +y) or behind it (bit -y)
 TILT_LEFT = np.deg2rad(90)
 GUM_THICK = 0.006        # gum layer over the cubes and on the bone face
 GUM_TOP = 0.018          # gum layer on the bone top, round the cubes' feet
 BAND_HALF = 0.031        # half its width across the bone (3 mm past each side of the bone: room for fingers)
-TRAY_XY = (0.13, 0.40)   # plug: where the cube starts, in a tray (world, its seat's middle)
+TRAY_XY = (0.12, 0.62)   # plug: where the cube starts, in a tray (world, its seat's middle)
 TRAY_H = 0.045           # the tray's height
 BONE_H = 0.09            # the bone's height (its top above the table)
+ACUTE_SINK = 0.016       # the leaning cube sits this far down its own axis in a slanted pocket in the bone
 STRAIGHT_SINK = 2 * BONE_H / round(BONE_H / 0.007)   # the straight cube sits two bone cells deep in a pocket
+CUBE_TOUCH = 0.0002      # m: the drill bit this close to a cube has touched it: the cube is broken (episode fails)
 FAR = np.array([0.0, 0.05, 0.6])   # somewhere out of everything's way (world)
 GRIP_U = -0.012          # the right hand grips a cube this far back of its centre (its fingers clear the bone)
 
@@ -220,34 +228,43 @@ def scalpel_xml() -> str:
         </body>"""
 
 
-def drill_rest():
-    """Drill pose standing in its stand: handle up, bit down into the stand's slot."""
-    return np.array([DRILL_XY[0], DRILL_XY[1], DRILL_STAND_TOP + 0.003 + HANDLE_HALF]), np.array([1.0, 0, 0, 0])
+def drill_rest(side: int = 1):
+    """Drill pose lying on its stand: handle along world x, bit pointing at the bone (side 1: from the front,
+    along +y; side -1: from behind, along -y, the drill turned half round)."""
+    x, y = DRILL_XY[side]
+    return np.array([x, y, DRILL_STAND_TOP + 0.006]), (np.array([1.0, 0, 0, 0]) if side == 1 else np.array([0, 0, 0, 1.0]))
 
 
-def drill_xml() -> str:
-    """A bone drill standing upright in a stand on the table, like the scalpel: the same handle, and a
-    bit that collides only with bone (bit 2), so it drills bone and nothing else."""
-    x, y = DRILL_XY
-    pos, _ = drill_rest()
-    hs, lip, top = 0.016, 0.003, DRILL_STAND_TOP
-    stand = [f'<geom name="dstand" type="box" pos="{x} {y} {top / 2}" size="{hs} {hs} {top / 2}" rgba="0.35 0.35 0.4 1"/>']
-    for k, (dx, dy, sx, sy) in enumerate([(hs, 0, 0.002, hs), (-hs, 0, 0.002, hs), (0, hs, hs, 0.002), (0, -hs, hs, 0.002)]):
-        stand.append(f'<geom name="dstand_lip{k}" type="box" pos="{x + dx} {y + dy} {top + lip}" size="{sx} {sy} {lip}" rgba="0.35 0.35 0.4 1"/>')
-    return "\n        ".join(stand) + f"""
-        <body name="drill" pos="{_fmt(pos)}">
+DRILL_HEAD = HANDLE_HALF - 0.008
+BIT_R = 0.0025                       # the bur's radius
+LEASH = 0.015          # how far an arm's mocap target may run ahead of its hand (limits the push)
+FEEL_ZONE = 0.0015                   # the hand feels a cube's hard surface from this far     # where the bit comes out of the handle (handle frame x)
+
+
+def drill_xml(side: int = 1) -> str:
+    """A bone drill lying on a stand beside the bone: an angled handpiece, its handle along x and its bit
+    sideways, so it bores into the bone's side face and never needs to go through a cube. The bit cuts bone
+    (bit 2) and nothing else; touching a cube with it breaks the cube (see `cube_broken`)."""
+    x, y = DRILL_XY[side]
+    pos, quat = drill_rest(side)
+    top = DRILL_STAND_TOP
+    # a ridge narrower than the handle, so the fingers close on the handle's sides above it
+    stand = f'<geom name="dstand" type="box" pos="{x} {y} {top / 2}" size="0.035 0.0035 {top / 2}" rgba="0.35 0.35 0.4 1"/>'
+    stand += f'\n        <geom name="dstand_foot" type="box" pos="{x} {y} 0.01" size="0.035 0.02 0.01" rgba="0.35 0.35 0.4 1"/>'
+    return stand + f"""
+        <body name="drill" pos="{_fmt(pos)}" quat="{_fmt(quat)}">
             <freejoint name="drill_free"/>
-            <inertial pos="0 0 -0.01" mass="0.03" diaginertia="2e-5 2e-5 2e-6"/>
-            <geom name="drill_handle" type="box" size="0.006 0.006 {HANDLE_HALF}" condim="4" friction="2 0.05 0.001" rgba="0.85 0.55 0.15 1"/>
-            <geom name="drill_collar" type="box" pos="0 0 {-HANDLE_HALF}" size="0.012 0.012 0.003" condim="4" friction="1 0.05 0.001" rgba="0.85 0.55 0.15 1"/>
-            <geom name="bit" type="cylinder" pos="0 0 {-HANDLE_HALF - 0.003 - DRILL_LEN / 2}" size="0.003 {DRILL_LEN / 2}" contype="2" conaffinity="0" margin="0.002" gap="0.002" rgba="0.7 0.72 0.75 1"/>
-            <site name="drill_tip" pos="0 0 {-HANDLE_HALF - 0.003 - DRILL_LEN}" size="0.002"/>
+            <inertial pos="0 0 0" mass="0.03" diaginertia="2e-5 2e-5 2e-5"/>
+            <geom name="drill_handle" type="box" size="{HANDLE_HALF} 0.006 0.006" condim="6" friction="2 0.3 0.02" rgba="0.85 0.55 0.15 1"/>
+            <geom name="drill_head" type="box" pos="{DRILL_HEAD} 0.008 0" size="0.008 0.004 0.008" condim="4" friction="1 0.05 0.001" rgba="0.85 0.55 0.15 1"/>
+            <geom name="bit" type="cylinder" pos="{DRILL_HEAD} {0.012 + DRILL_LEN / 2} 0" quat="0.70710678 -0.70710678 0 0" size="{BIT_R} {DRILL_LEN / 2}" contype="2" conaffinity="0" margin="0.002" gap="0.002" rgba="0.7 0.72 0.75 1"/>
+            <site name="drill_tip" pos="{DRILL_HEAD} {0.012 + DRILL_LEN} 0" size="0.002"/>
         </body>"""
 
 
 def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: bool = False,
                     gum: np.ndarray | None = None, gum_half: float = 0.0025, sheets=(), flap=(),
-                    flap_boxes=(), flap_contype: int = 3, tray=None, tight=None) -> Path:
+                    flap_boxes=(), flap_contype: int = 3, tray=None, tight=None, drill_side: int = 1) -> Path:
     """Write the ALOHA + cone-cube scene next to a copy of gym-aloha's assets; return its path."""
     from gym_aloha.constants import ASSETS_DIR
 
@@ -308,12 +325,15 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
                 f'\n        <geom name="gum_sheet{k}" type="mesh" mesh="gum_sheet{k}" contype="0" conaffinity="0" '
                 f'group="1" rgba="0.86 0.42 0.52 1"/>' for k in range(len(sheets)))
     seat_pos, seat_quat = st.seated()
+    # The drill locks in the left hand while its fingers hold it (set and switched at run time).
+    drill_eq = ('\n        <weld name="drill_hold" body1="vx300s_left/gripper_link" body2="drill" active="false" '
+                'solref="0.005 1" solimp="0.95 0.99 0.001"/>') if solid else ""
     if tight is not None:
         # Unplug: the cube is a press fit in the bone; this holds it until the bone round its cones is drilled.
         body, pos, quat = tight
         flap_eq += (f'\n        <weld name="cube_tight" body1="world" body2="{body}" relpose="{_fmt(pos)} {_fmt(quat)}" '
                     f'solref="0.005 1" solimp="0.95 0.99 0.001"/>')
-    focus = st.to_world([g.cube_half, sum(g.socket_y) / 2, g.cube_half]) + [0.04, -0.03, 0.0]
+    focus = st.to_world([g.cube_half, sum(g.socket_y) / 2, g.cube_half]) + [0.03, -0.04, -0.02]
     tray_body = ""
     if tray is not None:
         # Plug: the cube starts in a tray, a small block of the same bone with a socket ready for it.
@@ -345,7 +365,7 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
     </default>
     <equality>
         <weld body1="mocap_left" body2="vx300s_left/gripper_link" relpose="0 0 0 1 0 0 0" solref="0.01 1" solimp="0.95 0.99 0.001"/>
-        <weld body1="mocap_right" body2="vx300s_right/gripper_link" relpose="0 0 0 1 0 0 0" solref="0.01 1" solimp="0.95 0.99 0.001"/>{flap_eq}
+        <weld body1="mocap_right" body2="vx300s_right/gripper_link" relpose="0 0 0 1 0 0 0" solref="0.01 1" solimp="0.95 0.99 0.001"/>{flap_eq}{drill_eq}
     </equality>
     <worldbody>
         <include file="vx300s_left.xml"/>
@@ -354,10 +374,10 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
         <body mocap="true" name="mocap_right" pos="0.31718881 0.49999888 0.29525084"/>
         {walls}
         {scalpel_xml()}
-        {drill_xml() if solid else ""}
+        {drill_xml(drill_side) if solid else ""}
         {tray_body}
         <body name="station_focus" pos="{_fmt(focus)}"/>
-        <camera name="station" pos="{_fmt(focus + [0.0, -0.30, 0.20])}" mode="targetbody" target="station_focus" fovy="45"/>
+        <camera name="station" pos="{_fmt(focus + [-0.22, 0.24, 0.21])}" mode="targetbody" target="station_focus" fovy="50"/>
         <body name="object" pos="{_fmt(seat_pos)}" quat="{_fmt(seat_quat)}" childclass="cone_cube">
             <freejoint name="object_free"/>
             {_inertial(g)}
@@ -399,7 +419,7 @@ class AlohaPlugEnv(gym.Env):
         # The cubes stand in the bone: there is no hollow-socket version of the upright layout.
         assert block == "solid", "AlohaPlugEnv has only the solid bone (block='solid')"
         self.which, self.solid, self.gum = which, block == "solid", gum
-        self.max_steps = 1200 if self.solid and gum else 600   # cutting, lifting the flap and drilling take a while
+        self.max_steps = (2000 if gum else 1500) if self.solid else 800   # cutting, lifting the flap and drilling take a while
         from gym_aloha.constants import DT, START_ARM_POSE
 
         self.task, self.second_cube = task, second_cube
@@ -421,6 +441,12 @@ class AlohaPlugEnv(gym.Env):
             self._tray_origin = self.tray_st.to_world([h, cy, h])
             self.tray_seat = self.tray_st.to_world(self.seat_local)
             tray = (self._tray_origin, [self.tray_st.to_world(c) - self._tray_origin for c in cells], self.st.quat, half)
+        # The drill comes from the side of the bone the cones bend toward (where the bone in their way is).
+        self.drill_side = 1
+        if task == "unplug" and self.solid:
+            B = self._block_estimate()
+            centre = self.st.to_world([self.g.cube_half, 0.0, self.g.cube_half])[1]
+            self.drill_side = 1 if np.mean([self.st.to_world(b)[1] for b in B]) < centre else -1
         gum = self._gum_cells() if self.solid and self.gum else None
         pieces = self._gum_sheet() if gum is not None else []
         world = lambda A, b: np.array([self.st.to_world(v) for v in _polytope_vertices(A, b)])   # noqa: E731
@@ -439,7 +465,7 @@ class AlohaPlugEnv(gym.Env):
             self.g, self.st, second_cube, self.solid, gum, GUM_CELL / 2, sheets, flap, boxes,
             flap_contype=1 if task == "unplug" else 3, tray=tray,
             tight=("object2" if which == "second" else "object", self.seat_pos, self.seat_quat)
-            if task == "unplug" and self.solid else None)))
+            if task == "unplug" and self.solid else None, drill_side=self.drill_side)))
         self.incisions: list = []          # cut lines on the fixed sheet, world (start, end) pairs
         self.incisions_flap: list = []     # and on the flap, in the flap's frame
         self._blade_prev = None
@@ -454,11 +480,12 @@ class AlohaPlugEnv(gym.Env):
         self._renderer = None
 
         self.action_space = spaces.Box(-1.0, 1.0, (9,), np.float32)
-        self.observation_space = spaces.Box(-np.inf, np.inf, (36 if second_cube else 29,), np.float64)
+        self.observation_space = spaces.Box(-np.inf, np.inf, (37 if second_cube else 30,), np.float64)
 
         m = self.model
         self._mocap_r = m.body("mocap_right").mocapid[0]
         self._mocap_l = m.body("mocap_left").mocapid[0]
+        self._hand_r, self._hand_l = m.body("vx300s_right/gripper_link").id, m.body("vx300s_left/gripper_link").id
         self._mocap_t = m.body("target").mocapid[0]
         self._grip_body = m.body("vx300s_right/gripper_link").id
         self._obj_qadr = m.joint("object_free").qposadr[0]
@@ -474,6 +501,12 @@ class AlohaPlugEnv(gym.Env):
         self._has_drill = self.solid
         self._tight_eq = m.equality("cube_tight").id if task == "unplug" and self.solid else None
         if self._has_drill:
+            self._bit = m.geom("bit").id
+            self._cube_bodies = {m.body("object").id} | ({m.body("object2").id} if second_cube else set())
+            self._cube_geoms = [i for i in range(m.ngeom) if m.geom_bodyid[i] in self._cube_bodies]
+            self._drill_eq = m.equality("drill_hold").id
+            self._drill_body = m.body("drill").id
+            self._grip_body_l = m.body("vx300s_left/gripper_link").id
             self._drill_qadr = m.joint("drill_free").qposadr[0]
             self._drill_site = m.site("drill_tip").id
         if second_cube:
@@ -484,6 +517,7 @@ class AlohaPlugEnv(gym.Env):
                 self._obj_vadr, self._obj2_vadr = self._obj2_vadr, self._obj_vadr
             self._other_body = m.body("object" if which == "second" else "object2").id
             self._table_body = m.body("table").id
+        self._obj_body = m.body("object2" if second_cube and which == "second" else "object").id
         self._touched = False
         names = [m.geom(i).name or "" for i in range(m.ngeom)]
         mine = "second_" if which == "second" else ""
@@ -543,6 +577,8 @@ class AlohaPlugEnv(gym.Env):
             # centre of its cone face in line with its slot.
             h, c, s_ = g.cube_half, np.cos(self.acute), np.sin(self.acute)
             self.seat_local = np.array([h - h * (c + abs(s_)), mine_local[1] - h * s_, h])
+            # sunk ACUTE_SINK down its own axis into the bone (a slanted pocket)
+            self.seat_local += ACUTE_SINK * np.array([c, s_, 0.0])
             self.seat2_pos, self.seat2_quat = self.st.to_world(self.straight_local), self.st.quat.copy()
         else:
             self.seat_local = g.seated_pos()
@@ -571,7 +607,7 @@ class AlohaPlugEnv(gym.Env):
             corners = np.array([[centre[0] + c * x - s_ * y, centre[1] + s_ * x + c * y]
                                 for x in (-h - t, h + t) for y in (-h - t, h + t)])
             lo, hi = corners.min(0), corners.max(0)
-            floor = h + (STRAIGHT_SINK if owner == 1 else 0.0)            # the straight one: into its pocket
+            floor = h + (STRAIGHT_SINK if owner == 1 else self._acute_floor())    # down into its pocket
             xs = np.arange(lo[0], floor, c_) + c_ / 2
             ys = np.arange(lo[1], hi[1], c_) + c_ / 2
             if owner == 0:
@@ -596,6 +632,10 @@ class AlohaPlugEnv(gym.Env):
         self._gum_mine_mask = pts[:, 3] == 0          # the moving cube's side of the sheet (owner 0)
         self._gum_local = pts[:, :3]
         return pts[:, :3]
+
+    def _acute_floor(self) -> float:
+        """How deep the leaning cube's lowest corner is in the bone (station x below the bone top)."""
+        return ACUTE_SINK * abs(np.cos(self.acute)) if self.second_cube else 0.0
 
     def _cone_points(self):
         """Points (cube frame) along the four cones' centrelines, with the cone radius there."""
@@ -704,7 +744,7 @@ class AlohaPlugEnv(gym.Env):
                      ((-h - gap, front), (-h - gap, h + gap), (2 * h + gap, 2 * h + t)),
                      ((-h - gap, front), (-h - gap, h + gap), (-t, -gap))]
             solids.append(_box_halfspaces(centre, yaw, (-h, h), (-h, h), (0.0, 2 * h)))
-            floor = h + (STRAIGHT_SINK if owner == 1 else 0.0)
+            floor = h + (STRAIGHT_SINK if owner == 1 else self._acute_floor())
             for u, v, z in boxes:
                 A, b = _box_halfspaces(centre, yaw, u, v, z)
                 pieces.append((np.vstack([A, bone[0]]), np.r_[b, floor], owner == 0, yaw))
@@ -777,14 +817,16 @@ class AlohaPlugEnv(gym.Env):
         the layer over the socket, which stands 3 mm out past each side of the bone."""
         h = self.g.cube_half
         if self.task == "unplug":
-            return self.seat_pos + self.out_dir * 0.012
+            # up its axis until the fingertips (17 mm below) clear the gum layer on the bone top by 3 mm
+            k = (self.st.height + GUM_TOP + 0.003 + 0.017 - self.seat_pos[2]) / max(self.out_dir[2], 0.5)
+            return self.seat_pos + self.out_dir * float(np.clip(k, 0.012, h + GUM_THICK - 0.002))
         _, _, Y0, Y1 = self._band()
         return self.st.to_world([h - GUM_TOP / 2, (Y0 + Y1) / 2, h])
 
     def flap_drop(self) -> np.ndarray:
-        """Where the grip point goes to set the flap down, on the table in front of the bone, in the left
-        arm's reach; the flap's lowest point ends 4 mm above the table."""
-        return np.r_[-0.13, 0.37, self.flap_grip0()[2] - self.flap_extent()[0][2] + 0.004]
+        """Where the grip point goes to set the flap down, on the table beside the bone's left end, out of the
+        drill's way; the flap's lowest point ends 4 mm above the table."""
+        return np.r_[-0.30, 0.52, self.flap_grip0()[2] - self.flap_extent()[0][2] + 0.004]
 
     def flap_extent(self) -> tuple[np.ndarray, np.ndarray]:
         """World bounding box of the flap as it was before it came loose."""
@@ -860,12 +902,13 @@ class AlohaPlugEnv(gym.Env):
         on the way out along that axis (`_bone_block`) has to be drilled away at run time. The straight
         cube's socket is as for plug (it never moves)."""
         cones2 = {i for i in self._other_geoms if "cone" in (self.model.geom(i).name or "")}
+        # the pocket the leaning cube's foot sits in, along its axis (room round it for the gum lining)
+        pocket = self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 14, GUM_THICK - 0.001, body=True)
         if self.task == "unplug":
-            drilled = self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 1, 0.0005)
-            block = (self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 14, 0.001)
-                     | self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 1, 0.0025)) - drilled
+            drilled = pocket | self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 1, 0.0005)
+            block = self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 20, 0.0005) - drilled
         else:
-            drilled, block = self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 14, 0.0015), set()
+            drilled, block = pocket | self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 14, 0.0015), set()
         if self.second_cube:
             up = self.st.R @ np.array([-1.0, 0, 0])
             # its socket, and the pocket its foot sits in (room round it for the gum that lines it)
@@ -885,7 +928,7 @@ class AlohaPlugEnv(gym.Env):
         self._bone_aff0 = self.model.geom_conaffinity[self._bone].copy()
         self._bone_rgba0 = self.model.geom_rgba[self._bone].copy()
 
-    def _sweep_cells(self, cells, pos, quat, direction, n, margin, cones=None) -> set:
+    def _sweep_cells(self, cells, pos, quat, direction, n, margin, cones=None, body=False) -> set:
         """Cells the cones of a cube touch (within `margin`) as it goes out of the seat (pos, quat) along
         `direction` until its tips are 1 cm clear (n steps; n = 1: only in the seat). With `cones` (the
         straight cube's), that cube is swept and the moving one is moved out of the way, else the other way."""
@@ -901,14 +944,16 @@ class AlohaPlugEnv(gym.Env):
                 self._place_object(FAR, [1, 0, 0, 0])
                 d.qpos[self._obj2_qadr:self._obj2_qadr + 3] = pos + direction * k
                 d.qpos[self._obj2_qadr + 3:self._obj2_qadr + 7] = quat
-            hit |= self._contacting(np.asarray(cells), self._my_cones if cones is None else cones, margin)
+            mine = (self._my_geoms - self._my_cones) if body else self._my_cones
+            hit |= self._contacting(np.asarray(cells), mine if cones is None else cones, margin)
         return hit
 
     def _drill_tray(self):
         """Plug: the tray's socket, ready for the cube (as the bone's for plug)."""
         m = self.model
         self._tray = np.array([i for i in range(m.ngeom) if (m.geom(i).name or "").startswith("tray")])
-        ids = np.array(sorted(self._sweep_cells(self._tray, self.tray_seat, self.seat_quat, self.out_dir, 14, 0.0015)), dtype=int)
+        ids = np.array(sorted(self._sweep_cells(self._tray, self.tray_seat, self.seat_quat, self.out_dir, 14, 0.0015)
+                              | self._sweep_cells(self._tray, self.tray_seat, self.seat_quat, self.out_dir, 14, 0.002, body=True)), dtype=int)
         m.geom_conaffinity[ids] = 0
         m.geom_rgba[ids, 3] = 0.0
 
@@ -1044,7 +1089,7 @@ class AlohaPlugEnv(gym.Env):
                  self.seat_pos, self.seat_quat]
         if self.second_cube:
             parts += [self.obj2_pos, self.obj2_quat]
-        parts += [self.pinch_point_left(), [self._gripper_opening_left()], self.blade_tip()]
+        parts += [self.pinch_point_left(), [self._gripper_opening_left()], self.blade_tip(), [self.drill_feel()]]
         return np.concatenate(parts)
 
     def pinch_point_left(self) -> np.ndarray:
@@ -1066,8 +1111,45 @@ class AlohaPlugEnv(gym.Env):
         self.data.qpos[self._scalpel_qadr + 3:self._scalpel_qadr + 7] = quat
         self.data.qvel[self._scalpel_vadr:self._scalpel_vadr + 6] = 0
 
+    def _held_r(self) -> bool:
+        """Both right fingers touch the moving cube. Until then a drilled-free cube still sits in what is left of
+        its socket (the coarse bone cells would otherwise let it drop into the drilled space)."""
+        m, d = self.model, self.data
+        held = set()
+        for c in d.contact[:d.ncon]:
+            b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+            if self._obj_body in (b1, b2):
+                held |= {b1, b2} & set(self._fingers)
+        return len(held) == 2
+
+    def _hold_drill(self):
+        """Lock the drill in the left hand once both fingers grip its handle; let go when the hand opens."""
+        m, d = self.model, self.data
+        if d.eq_active[self._drill_eq]:
+            if self._gripper_opening_left() > 0.6:
+                d.eq_active[self._drill_eq] = 0
+            return
+        if self._gripper_opening_left() > 0.6:
+            return
+        held = set()
+        for c in d.contact[:d.ncon]:
+            b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+            if self._drill_body in (b1, b2):
+                held |= {b1, b2} & set(self._fingers_l)
+        if len(held) == 2:
+            g, b = self._grip_body_l, self._drill_body
+            Rg = d.xmat[g].reshape(3, 3)
+            m.eq_data[self._drill_eq, :3] = 0.0
+            m.eq_data[self._drill_eq, 3:6] = Rg.T @ (d.xpos[b] - d.xpos[g])
+            qi = np.zeros(4)
+            mujoco.mju_negQuat(qi, d.xquat[g])
+            m.eq_data[self._drill_eq, 6:10] = _quat_mul(qi, d.xquat[b])
+            m.eq_data[self._drill_eq, 10] = 1.0
+            d.eq_active[self._drill_eq] = 1
+
     def _place_drill(self):
-        pos, quat = drill_rest()
+        self.data.eq_active[self._drill_eq] = 0
+        pos, quat = drill_rest(self.drill_side)
         self.data.qpos[self._drill_qadr:self._drill_qadr + 3] = pos
         self.data.qpos[self._drill_qadr + 3:self._drill_qadr + 7] = quat
 
@@ -1080,8 +1162,29 @@ class AlohaPlugEnv(gym.Env):
 
     @property
     def drill_tip_rest(self) -> np.ndarray:
-        pos, _ = drill_rest()
-        return pos + [0, 0, -HANDLE_HALF - 0.003 - DRILL_LEN]
+        pos, _ = drill_rest(self.drill_side)
+        return pos + self.drill_side * np.array([DRILL_HEAD, 0.012 + DRILL_LEN, 0])
+
+    def drill_grip_point(self) -> np.ndarray:
+        """Where to take hold of the drill: its handle near the head, from above."""
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, self.data.qpos[self._drill_qadr + 3:self._drill_qadr + 7])
+        return self.drill_pos + R.reshape(3, 3) @ [0.018, 0, 0] + [0, 0, 0.005]
+
+    def drill_feel(self) -> float:
+        """What the hand holding the drill feels, 0..3: bone gives way to the bit and is not felt; a cube's hard
+        surface is, from FEEL_ZONE (1.5 mm) away, rising 2 per mm closer to 3 at the surface (which breaks it)."""
+        if not self._has_drill:
+            return 0.0
+        return 2000.0 * self._bit_near_cube()
+
+    def _bit_near_cube(self) -> float:
+        """How far (m) the bit is inside the feel zone round a cube's surface."""
+        m, d = self.model, self.data
+        if self.drill_tip()[2] > self.st.height + 0.03:        # nowhere near: skip the distance queries
+            return 0.0
+        dist = min(mujoco.mj_geomDistance(m, d, self._bit, g, FEEL_ZONE, None) for g in self._cube_geoms)
+        return float(np.clip(FEEL_ZONE - dist, 0.0, FEEL_ZONE))
 
     def bone_targets(self) -> np.ndarray:
         """Centres of the bone cells still in the moving cube's way out (for scripted experts)."""
@@ -1163,12 +1266,13 @@ class AlohaPlugEnv(gym.Env):
     # ------------------------------------------------------------------ gym API
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        self._steps = 0
         mujoco.mj_resetData(self.model, self.data)
         h = self._home
         self.data.qpos[:16], self.data.ctrl[:] = h["qpos"], h["ctrl"]
         self.data.mocap_pos[[self._mocap_l, self._mocap_r]] = h["mocap_pos"]
         self.data.mocap_quat[[self._mocap_l, self._mocap_r]] = h["mocap_quat"]
-        self._yaw, self._touched = 0.0, False
+        self._yaw, self._touched, self.cube_broken, self._bone_seen = 0.0, False, False, 0
         if self.task == "plug":
             # In its tray, which is moved by up to `start_offset` along the table each way.
             shift = np.r_[self.np_random.uniform(-1, 1, 2) * self.start_offset, 0.0]
@@ -1200,13 +1304,22 @@ class AlohaPlugEnv(gym.Env):
         self._set_grip((a[4] + 1) / 2)
         pl = self.data.mocap_pos[self._mocap_l] + a[5:8] * self.max_step
         self.data.mocap_pos[self._mocap_l] = np.clip(pl, [-0.45, 0.2, 0.05], [0.25, 0.8, 0.45])
+        for mid, body in ((self._mocap_r, self._hand_r), (self._mocap_l, self._hand_l)):
+            lead = self.data.mocap_pos[mid] - self.data.xpos[body]   # an arm pushes only so hard: its target
+            n = np.linalg.norm(lead)                                  # stays within LEASH of the hand
+            if n > LEASH:
+                self.data.mocap_pos[mid] = self.data.xpos[body] + lead * (LEASH / n)
         self._set_grip_left((a[8] + 1) / 2)
         if self.solid:
             for _ in range(self.n_sub):
                 mujoco.mj_step(self.model, self.data)
                 self._cut_pass()
-            if self._tight_eq is not None and self.data.eq_active[self._tight_eq] and not len(self.bone_targets()):
-                self.data.eq_active[self._tight_eq] = 0          # drilled free: the bone no longer grips it
+            self._hold_drill()
+            if self._has_drill and self._bit_near_cube() > FEEL_ZONE - CUBE_TOUCH:
+                self.cube_broken = True                          # the bit touched a cube
+            if self._tight_eq is not None and self.data.eq_active[self._tight_eq] and not len(self.bone_targets()) \
+                    and self._held_r():
+                self.data.eq_active[self._tight_eq] = 0          # drilled free, and in the hand: it can come out
             if self.gum:
                 self._trace_incision()
                 if self._has_flap and not self.flap_free and self.gum_cut != getattr(self, "_cut_seen", -1):
@@ -1219,14 +1332,20 @@ class AlohaPlugEnv(gym.Env):
 
         progress, success, info = self._progress()
         if self.solid:
+            success = success and not self.cube_broken
+            info["cube_broken"] = self.cube_broken
             info["gum_cut"] = self.gum_cut
             info["flap_free"] = self.flap_free
             info["bone_cut"] = self.bone_cut
             if self._tight_eq is not None:
                 info["cube_tight"] = bool(self.data.eq_active[self._tight_eq])
-        reward = progress - 0.01 * float(a[:4] @ a[:4] + a[5:8] @ a[5:8]) + (10.0 if success else 0.0)
+        cut_now = self.bone_cut if self.solid else 0
+        new_bone, self._bone_seen = cut_now - getattr(self, "_bone_seen", 0), cut_now
+        reward = (progress - 0.01 * float(a[:4] @ a[:4] + a[5:8] @ a[5:8]) - 0.005 * max(new_bone, 0)   # take little bone
+                  - (5.0 if self.solid and self.cube_broken else 0.0) + (10.0 if success else 0.0))
         info["is_success"] = bool(success)
-        return self._obs(), reward, bool(success), False, info
+        self._steps = getattr(self, "_steps", 0) + 1
+        return self._obs(), reward, bool(success), self._steps >= self.max_steps and not success, info
 
     def render(self):
         if self._renderer is None:
