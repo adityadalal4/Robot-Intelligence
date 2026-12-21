@@ -146,8 +146,57 @@ becomes the cube and the roots its cones, at the robot's scale. For a 3D tooth, 
 [xray-sam3d](https://github.com/adityadalal4/xray-sam3d) (SAM 3D fine-tuned on X-rays), and that repo's 3D output
 comes back in the same way. See [Your own tooth from an X-ray](cone_cube/README.md#your-own-tooth-from-an-x-ray). Given an X-ray 3D model of the jaw, `cone_cube/scripts/xray_jaw.py`
 takes the scanned tooth itself out of it, or plugs it back in (no cone cube is made). The tooth stands where it is in the scan, at its tilt, with the neighbouring teeth at the scan's
-spacing; they must not be touched. `cone_cube/scripts/xray_to_robot.py` goes end to end: give it an X-ray and a box round each tooth, and it finds the teeth and bone, builds the 3D model and has the robot unplug or plug the tooth (shown on real panoramic X-rays from DENTEX, an impacted wisdom tooth included). The bone is a solid, rounded ridge with one continuous layer of gum on it; the drilling goes by an
+spacing; they must not be touched. The bone is a solid, rounded ridge with one continuous layer of gum on it; the drilling goes by an
 X-ray view shown beside the camera's. A tooth that is not straight comes out along the way that clears its neighbours, and the gum can cover it over. See [The tooth in its jaw](cone_cube/README.md#the-tooth-in-its-jaw-from-an-x-ray-3d-model).
+
+### From an X-ray to the robot, end to end
+
+`cone_cube/scripts/xray_to_robot.py` takes a dental X-ray all the way to the robot: **X-ray → important part →
+3D model → plug / unplug**.
+
+```bash
+cd cone_cube
+python scripts/xray_to_robot.py my_xray.png                    # a window opens: draw a box round each tooth
+python scripts/xray_to_robot.py my_xray.png --tooth-boxes 1824 820 1970 1091  1970 820 2124 1057  2095 814 2270 1037 --task both
+```
+
+1. **Important part.** Draw a box round the tooth to take out and round each neighbour, crowns and roots,
+   left to right. One box round them all also works (`--box ... --teeth 3`), but it is less reliable.
+2. **Teeth and bone from the X-ray.** In each box the tooth is what is brighter than the bone round it.
+   Neighbouring teeth are split along the darker line between them. The bone is the X-ray's own jaw below
+   the gum line.
+3. **3D model.** The X-ray is turned so the bite line is level, since a panoramic tips the back teeth. Each
+   row of each tooth, and each root separately, is given a round cross-section, because one X-ray has no
+   depth. The model is saved as `jaw.npy`, and `found.png` shows what was found.
+4. **Robot.** The tooth stands between its neighbours at the X-ray's spacing and tilt, in a solid, rounded
+   bone ridge under one continuous layer of gum. The robot cuts the gum, lifts the flap and drills, steering
+   by an X-ray view shown beside the camera. It then unplugs the tooth, plugs it back in, or both
+   (`--task`), and saves GIFs. `--tooth K` picks the tooth (0 is the leftmost), and `--upper` handles
+   upper teeth.
+
+<p align="center">
+  <img src="cone_cube/media/xray_to_robot_found.png" alt="Two real panoramic X-rays with the three lower molars found in each from boxes alone, beside the 3D models built from them" width="720"><br>
+  <em>Real panoramic X-rays (DENTEX train_588, top; train_291, bottom): the teeth found from boxes alone, beside the 3D model built from each.</em>
+</p>
+
+<p align="center">
+  <img src="cone_cube/media/aloha_unplug_jaw.gif" alt="The robot unplugging the second molar built from the real X-ray, with the X-ray view beside the camera" width="49%">
+  <img src="cone_cube/media/aloha_unplug_jaw_impacted.gif" alt="The robot taking out the impacted wisdom tooth from under the gum" width="49%"><br>
+  <em>Left: the second molar unplugged. Right: the impacted wisdom tooth, covered by the gum, taken out along the way that clears its neighbour.</em>
+</p>
+
+Results from boxes alone, with gum:
+
+| X-ray | Tooth | Unplug | Plug |
+|---|---|---|---|
+| `train_588`, lower left | second molar (tilted 10°) | success, 1122 steps | success, 642 steps |
+| `train_588`, lower left | impacted wisdom tooth (tilted 48°, under the gum) | success, 1091 steps | |
+| `train_291`, lower left | second molar (tilted 14°) | success, 941 steps | success, 646 steps |
+
+No neighbouring tooth was touched in any run. These are two X-rays so far. The boxes were taken from the
+dataset's tooth boxes, standing in for boxes drawn by hand. DENTEX (Hamamci et al., MICCAI 2023) is CC
+BY-NC-SA 4.0, and so are the images, GIFs and grid made from it. More detail is in
+[`cone_cube/README.md`](cone_cube/README.md#any-x-ray-end-to-end).
 
 The folder also has `ConeCube-v0`, a robot-free version in which a force pushes the cube into a hollow socket.
 Details are in [`cone_cube/README.md`](cone_cube/README.md).
@@ -173,6 +222,8 @@ MUJOCO_GL=egl python scripts/scripted_plug.py --task unplug     # or --task plug
 | [`cone_cube/cone_cube_env/aloha_env.py`](cone_cube/cone_cube_env/aloha_env.py) | Cone-cube plug / unplug on ALOHA: upright bone, gum sheet and flap, scalpel, drill, tray |
 | [`cone_cube/scripts/scripted_plug.py`](cone_cube/scripts/scripted_plug.py) | Two-arm scripted expert: cut, lift the flap, drill, plug or unplug |
 | [`cone_cube/cone_cube_env/xray.py`](cone_cube/cone_cube_env/xray.py) | Your X-ray, or xray-sam3d's 3D output, to the task's tooth model |
+| [`cone_cube/scripts/xray_to_robot.py`](cone_cube/scripts/xray_to_robot.py) | End to end: an X-ray and a box round each tooth → 3D model → the robot unplugs / plugs the tooth |
+| [`cone_cube/scripts/real_xray_jaw.py`](cone_cube/scripts/real_xray_jaw.py) | A jaw from one real X-ray with given tooth outlines (DENTEX or your masks) → labelled 3D grid |
 | [`cone_cube/cone_cube_env/xray_scene.py`](cone_cube/cone_cube_env/xray_scene.py) | The scanned tooth itself in its jaw, from an X-ray 3D model: neighbouring teeth at the scan's spacing |
 | [`readme.py`](readme.py) | Refreshes the stats section at the bottom of this README every day (GitHub Actions) |
 
