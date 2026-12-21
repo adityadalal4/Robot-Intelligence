@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>From a Dental X-ray to Robotic Tooth Extraction in Simulation</title>
+<style>
+  @page { size: Letter; margin: 0.8in 0.85in; }
+  body { font-family: "Times New Roman", Times, "DejaVu Serif", serif; font-size: 10.5pt; line-height: 1.38; color: #111; max-width: 7in; margin: 0 auto; }
+  h1 { font-size: 17pt; text-align: center; margin: 0 0 6pt; line-height: 1.2; }
+  .authors { text-align: center; font-size: 11pt; margin-bottom: 2pt; }
+  .affil { text-align: center; font-size: 9.5pt; color: #333; }
+  .note { text-align: center; font-size: 8.5pt; color: #555; margin: 4pt 0 12pt; }
+  .abstract { margin: 0 0.35in 12pt; font-size: 9.8pt; text-align: justify; }
+  .abstract b { display: block; text-align: center; margin-bottom: 3pt; }
+  h2 { font-size: 11.5pt; margin: 13pt 0 4pt; }
+  h3 { font-size: 10.5pt; font-style: italic; font-weight: normal; margin: 8pt 0 2pt; }
+  p { text-align: justify; margin: 0 0 6pt; }
+  figure { margin: 8pt 0 10pt; text-align: center; break-inside: avoid; }
+  figure img { max-width: 100%; }
+  figcaption { font-size: 8.8pt; text-align: justify; margin-top: 3pt; }
+  table { border-collapse: collapse; margin: 6pt auto; font-size: 9pt; break-inside: avoid; }
+  th, td { border-top: 1px solid #999; border-bottom: 1px solid #999; padding: 2.5pt 7pt; text-align: left; }
+  th { border-top: 1.5px solid #000; }
+  caption { caption-side: top; font-size: 8.8pt; margin-bottom: 3pt; text-align: left; }
+  ol, ul { margin: 0 0 6pt 16pt; padding: 0; }
+  li { margin-bottom: 2pt; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.6pt; }
+  .refs { font-size: 8.8pt; }
+  .refs li { margin-bottom: 3pt; }
+</style>
+</head>
+<body>
+
+<h1>From a Dental X-ray to Robotic Tooth Extraction:<br>An End-to-End Pipeline in Simulation</h1>
+<div class="authors">Aditya Dalal</div>
+<div class="affil">University of Pennsylvania, Philadelphia, PA, USA</div>
+<div class="note">Preprint, December 2026. Not peer reviewed. Code: github.com/adityadalal4/Robot-Intelligence (folder <code>cone_cube</code>)</div>
+
+<div class="abstract">
+<b>Abstract</b>
+Tooth extraction needs a plan made from the patient's X-ray: where the tooth is, how it leans, how deep its roots
+sit in the bone, and how close its neighbours are. We present an end-to-end pipeline that takes a single 2D dental
+X-ray and a box drawn round each tooth of interest, finds the teeth and the jaw bone, lifts them into a 3D jaw model,
+and has a simulated two-arm ALOHA robot cut the gum, drill the bone and pull the tooth out, or plug it back in.
+Teeth are segmented by per-box Otsu thresholding and a watershed split; the radiograph is levelled along the bite
+plane; each tooth row and each root is given an elliptical cross-section to recover depth. Teeth that lean more than
+20° or whose way out does not follow their axis are marked impacted and may be fully covered by gum. Drill bores
+are planned against convex hulls of the tooth's own crown and roots and of its neighbours, so no tooth is struck.
+On two real panoramic X-rays from the DENTEX dataset, the scripted robot removed both second molars and an impacted
+wisdom tooth tilted 48° under the gum, and re-seated both molars, without touching a neighbouring tooth. This is a
+simulation study on a small set of images; it is a step toward X-ray-driven planning, not a clinical system.
+</div>
+
+<h2>1&nbsp;&nbsp;Introduction</h2>
+<p>Robot-assisted dental surgery, such as implant placement, already uses pre-operative imaging to guide the tool. Extraction is
+harder to automate: the tooth is held by bone that must be partly removed, its roots are hidden, it may lean into its
+neighbour or lie under the gum, and the neighbours must not be damaged. Most dental imaging in practice is 2D, panoramic or
+periapical, rather than cone-beam CT.</p>
+<p>This work asks how far a single 2D X-ray can take a robot. We build a full chain: <em>X-ray &rarr; important part &rarr;
+3D model &rarr; plug / unplug</em>. The contributions are:</p>
+<ol>
+  <li>A tooth and bone finder that needs only a box round each tooth, and a lift from the 2D outlines to a 3D jaw
+    (rounded bone ridge, continuous gum, teeth at the X-ray's own spacing and tilt).</li>
+  <li>Rules that mark a tooth as impacted from its lean and from a path-of-withdrawal search, and cover it with gum.</li>
+  <li>A drilling plan, checked against the actual collision shapes of the tooth and its neighbours, that frees the
+    tooth with little bone removed, and a scripted bimanual expert that carries out the whole procedure.</li>
+  <li>An evaluation on real panoramic radiographs, with every step released as code.</li>
+</ol>
+
+<figure>
+  <img src="../media/xray_to_robot_found.png" style="width:58%">
+  <figcaption><b>Figure 1.</b> Two real panoramic X-rays from DENTEX (top: <code>train_588</code>, bottom: <code>train_291</code>,
+  lower left molars 6, 7 and 8). Left: the teeth found from one box per tooth. Right: the 3D model built from each, seen from the cheek side.</figcaption>
+</figure>
+
+<h2>2&nbsp;&nbsp;Method</h2>
+<h3>2.1&nbsp;&nbsp;Finding the teeth and the bone</h3>
+<p>The user draws a box round the tooth to remove and round each neighbour, crown and roots. Inside each box, a tooth is
+what is brighter than the bone round it: Otsu's threshold [5] is computed per box on a high-pass filtered image. A watershed
+on the inverted, blurred image, seeded near the top of each box's crown, splits neighbours along the darker line between them.
+Each mask is clipped to its box, reduced to the connected part holding its seed, and its holes are filled. The bone is the
+X-ray's own jaw: pixels brighter than the 10th percentile of non-tooth pixels, below the crest line through the teeth's necks
+(taken at one third of each tooth's height), closed and reduced to its largest component.</p>
+
+<h3>2.2&nbsp;&nbsp;From 2D to a 3D jaw</h3>
+<p>Panoramic X-rays tip the back teeth, which would read as a lean. The image is therefore rotated so that the line through the
+crown tops of the erupted teeth is level. Overlapping masks are resolved in favour of the tooth whose interior is deeper. A single
+X-ray carries no depth, so each image row of each tooth, and each root separately, is given an elliptical cross-section whose width
+is the row's width; the bone is extruded across the jaw and rounded. The result is a voxel grid (bone, tooth 1, tooth 2, ...).
+In the simulator the bone is drawn as one solid rounded mesh (marching cubes [6] on a rounded-box signed distance), and the gum is one
+continuous sheet over the ridge.</p>
+
+<h3>2.3&nbsp;&nbsp;Impacted and covered teeth</h3>
+<p>Each tooth's axis is estimated from its crown and roots. A tooth is marked <em>impacted</em> when it leans more than 20°, or
+when the direction it can come out without crossing its neighbours deviates from its own axis; that direction is found by a search
+over candidate paths of withdrawal. An impacted tooth is covered by gum: the sheet bulges over its crown and must be cut and lifted
+before the tooth can be reached.</p>
+
+<h3>2.4&nbsp;&nbsp;Robot and drilling plan</h3>
+<p>The robot is the bimanual ALOHA arm pair [2] in MuJoCo [3], using the model from <code>gym-aloha</code> [4]; the scene is scaled
+to its gripper. The left arm takes a scalpel and makes two cuts to free a gum flap, lifts the flap, then takes an angled drill and
+bores through the bone's side face. The bone holding the tooth is computed from the bone the tooth would sweep through along its
+way out. Bores are clipped so their path stays clear of the convex hulls of the neighbours' and the tooth's own crown and root pieces,
+and the drill slows as it nears them. Thin bone hugging the tooth's own root (under about 1.5 mm at life size) is left to break
+away when the tooth is luxated, as the septum does. Any bone still holding the tooth after the plan gets one straight clean-up bore.
+The right arm then grips the crown, with its tilt limited to 10°, and pulls the tooth along its path of withdrawal. For plugging,
+the tooth is carried over and seated along the same path at reduced speed. During drilling, a radiograph-like projection of the
+scene is shown beside the camera view, so the drill is placed by the X-ray rather than by sight of the hidden roots.</p>
+
+<figure>
+  <img src="strip_impacted.png" style="width:100%">
+  <figcaption><b>Figure 2.</b> Removing the impacted wisdom tooth (48°, under the gum) built from <code>train_588</code>.
+  Left to right: covered tooth; gum flap cut and lifted; drilling from the side; drilling round the roots; tooth pulled
+  out along the way that clears its neighbour.</figcaption>
+</figure>
+
+<h2>3&nbsp;&nbsp;Experiments</h2>
+<p>We use DENTEX [1], a MICCAI 2023 challenge set of panoramic X-rays with tooth outlines, numbering and diagnoses including
+<em>impacted</em>. For the end-to-end runs, the pipeline saw only the image and one box per tooth; the boxes were taken from the
+dataset's tooth boxes, standing in for boxes drawn by hand. We also ran the robot on a jaw built from the dataset's own outlines, and on
+two synthetic jaws. A run succeeds when the tooth is out of (or seated in) its socket, and we separately record any contact with a
+neighbouring tooth. The expert is scripted; there is no learned policy.</p>
+
+<table>
+<caption><b>Table 1.</b> Results. Steps are simulator control steps. No neighbouring tooth was touched in any run.</caption>
+<tr><th>Jaw source</th><th>Tooth</th><th>Unplug</th><th>Plug</th></tr>
+<tr><td>End to end, <code>train_588</code></td><td>2nd molar (10°)</td><td>success, 1122</td><td>success, 642</td></tr>
+<tr><td>End to end, <code>train_588</code></td><td>impacted wisdom tooth (48°, covered)</td><td>success, 1091</td><td>&ndash;</td></tr>
+<tr><td>End to end, <code>train_291</code></td><td>2nd molar (14°)</td><td>success, 941</td><td>success, 646</td></tr>
+<tr><td>DENTEX outlines, <code>train_588</code></td><td>2nd molar</td><td>success, 1019</td><td>success, 647</td></tr>
+<tr><td>DENTEX outlines, <code>train_588</code></td><td>wisdom tooth</td><td>success, 899</td><td>&ndash;</td></tr>
+<tr><td>Synthetic X-ray</td><td>molar</td><td>success, 1441</td><td>success, 648</td></tr>
+<tr><td>Synthetic X-ray, covered</td><td>impacted tooth</td><td>success, 1685</td><td>&ndash;</td></tr>
+</table>
+
+<p>Several failures during development shaped the method. Checking bores against voxel distance let the bur strike roots whose
+collision hulls were wider than the voxels; checking against the hulls fixed this. Without bite-plane levelling, the panoramic's
+tilt made upright molars read as leaning. A crown-axis estimate on a real X-ray drifted 29° from the true 12°, so the axis now falls
+back to the whole-tooth axis when the two disagree by more than 12°. Splitting teeth from one box round all of them merged teeth whose
+crowns overlap, which is why one box per tooth is the recommended input.</p>
+
+<h2>4&nbsp;&nbsp;Limitations</h2>
+<ul>
+  <li><b>Simulation only</b>, with a scripted expert and rigid contact; bone, gum and tooth mechanics are simplified, and the scene is scaled to the ALOHA gripper.</li>
+  <li><b>Small evaluation</b>: two real X-rays and three teeth end to end. Boxes came from dataset annotations, not from clinicians.</li>
+  <li><b>Depth is assumed</b>: elliptical cross-sections stand in for the third dimension a single X-ray lacks. Cone-beam CT would remove this guess.</li>
+  <li>Deeply impacted synthetic teeth leaning more than about 30° and lying deep in the bone were not reliably removed, because the drill's tracking drifted by about 1 cm at scene scale.</li>
+  <li>Not a medical device, and not for clinical use.</li>
+</ul>
+
+<h2>5&nbsp;&nbsp;Conclusion</h2>
+<p>A single dental X-ray and a few boxes are enough to build a jaw model in which a simulated bimanual robot can plan and
+carry out an extraction, including an impacted tooth under the gum, without striking neighbouring teeth. Next steps are more
+X-rays and tooth types, learned policies trained from the scripted expert's demonstrations, CBCT input, and softer tissue models.</p>
+
+<h2>Acknowledgments</h2>
+<p>I thank the DENTEX organisers and Hamamci et al. for releasing the panoramic X-rays and annotations used here [1], under CC BY-NC-SA 4.0;
+the figures and grids derived from them carry the same licence. I thank Zhao et al. for the ALOHA platform [2], Google DeepMind for MuJoCo [3],
+and Hugging Face for <code>gym-aloha</code> and LeRobot [4], whose robot model this work builds on. The pipeline also relies on OpenCV,
+scikit-image, SciPy, NumPy and Gymnasium. This project was built in a conversation with Claude Code (Anthropic), an AI coding assistant, using the
+Claude Opus model; the chat is at claude.ai/code/session_01RVZDT6oBNho92fexpnHU5i. Over that chat the assistant wrote much of the
+code, ran the simulations and tests, and drafted this preprint, following the author's requests: a rounded bone with the X-ray as the
+drilling reference, a continuous gum, impacted teeth covered by gum, real X-rays instead of synthetic ones, and one command from an
+X-ray to the robot. The author directed the work, checked the results and takes responsibility for the content.</p>
+
+<h2>References</h2>
+<ol class="refs">
+  <li>I. E. Hamamci et al., &ldquo;DENTEX: An abnormal tooth detection with dental enumeration and diagnosis benchmark for panoramic X-rays,&rdquo; MICCAI 2023 challenge, arXiv:2305.19112, 2023.</li>
+  <li>T. Z. Zhao, V. Kumar, S. Levine, C. Finn, &ldquo;Learning fine-grained bimanual manipulation with low-cost hardware,&rdquo; <i>Robotics: Science and Systems (RSS)</i>, 2023.</li>
+  <li>E. Todorov, T. Erez, Y. Tassa, &ldquo;MuJoCo: A physics engine for model-based control,&rdquo; <i>IEEE/RSJ IROS</i>, 2012.</li>
+  <li>R. Cadene et al., &ldquo;LeRobot: State-of-the-art machine learning for real-world robotics in PyTorch,&rdquo; github.com/huggingface/lerobot, 2024; gym-aloha, github.com/huggingface/gym-aloha.</li>
+  <li>N. Otsu, &ldquo;A threshold selection method from gray-level histograms,&rdquo; <i>IEEE Trans. Systems, Man, and Cybernetics</i>, 9(1), 1979.</li>
+  <li>W. E. Lorensen, H. E. Cline, &ldquo;Marching cubes: A high resolution 3D surface construction algorithm,&rdquo; <i>SIGGRAPH</i>, 1987.</li>
+</ol>
+
+</body>
+</html>

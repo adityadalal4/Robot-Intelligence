@@ -151,6 +151,8 @@ X-ray view shown beside the camera's. A tooth that is not straight comes out alo
 
 ### From an X-ray to the robot, end to end
 
+📄 **Preprint:** [From a Dental X-ray to Robotic Tooth Extraction (PDF)](cone_cube/paper/preprint.pdf)
+
 `cone_cube/scripts/xray_to_robot.py` takes a dental X-ray all the way to the robot: **X-ray → important part →
 3D model → plug / unplug**.
 
