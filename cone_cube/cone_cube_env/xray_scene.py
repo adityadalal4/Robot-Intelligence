@@ -1,5 +1,5 @@
-"""The jaw from an X-ray 3D model: the tooth to take out is the cone cube, where it is in the model; the jaw
-bone round it is the bone the drill cuts; the teeth beside it are hard and must not be touched.
+"""The jaw from an X-ray 3D model: the robot takes the scanned tooth itself out of it (or puts it back); the
+jaw bone round it is the bone the drill cuts; the teeth beside it are hard and must not be touched.
 
     from cone_cube_env.xray_scene import XrayJawEnv, jaw_scene
     scene = jaw_scene("teeth.occ.npy", jaw="jaw.occ.npy", tooth=1)     # xray-sam3d's infer.py output
@@ -17,17 +17,26 @@ mesh), in its view frame: x = image right, y = depth, z = image up. Any of these
 * a labelled grid (`.npy` of ints, e.g. from a CBCT): 0 = nothing, 1 = jaw bone, 2, 3, ... = teeth.
 * a `.npz` with `teeth` and `jaw` arrays (bool or packed bits + `shape`), already in one frame.
 
-How it is put in the scene: the chosen tooth gives the cone cube's shape (`xray.geometry_from_measurements`:
-the crown is the 4 cm cube, the roots the four cones). The whole model is scaled by that same factor and
-otherwise only turned and moved (never stretched, and the teeth are never moved apart): the cube stands
-where the tooth is, tilted as the tooth's crown is in the scan (`env.lean_deg`; turned about the row so it
-has no tilt across the bone, which one X-ray cannot see, and so it leans toward the right arm, which comes
-down its axis), with its cone face at the tooth's neck. The teeth beside it keep the scan's spacing; the cube
-is as wide as the whole crown, so where a neighbour touches it (a contact point) or its cones, that bit of
-the neighbour (2 mm) is left out (`env.shaved` voxels). The bone top is at the jaw's crest by the tooth; the
-bone is the jaw (and the teeth's sockets, filled: the env drills the cube's own), within the usual block,
-less the neighbouring teeth. Without a jaw: the block, its top at the tooth's neck. The drill has a long
-surgical bur (12.5 cm here, ~3 cm at life size), so the hand holding it stays clear of the crowns.
+How it is put in the scene: the whole model is scaled so that the tooth's crown is as wide as the robot's
+4 cm cube (what the ALOHA hand is made to hold), and otherwise only turned and moved: never stretched, and the
+teeth are never moved apart. The tooth to take out is the moving object, with its own shape from the scan
+(`real_tooth=True`, the default): drawn with its own surface; solid as its crown's convex hull and its roots
+in convex slices 6 mm high, which sit tight in the bone (the socket is drilled round them, 0.5 mm, for
+unplug; with `PLUG_ROOM` round them, 3 mm, for plug, a socket cleaned out after the extraction). Its roots'
+centrelines (followed slice by slice) are what the expert plans its drilling round, and their apexes say how
+far out it is. It stands where it is in the scan, tilted as its crown is (`env.lean_deg`; turned about the
+row so it has no tilt across the bone, which one X-ray cannot see, and so it leans toward the right arm,
+which comes down its axis). With `real_tooth=False` the cone cube stands in for it, sized from it
+(`xray.geometry_from_measurements`).
+
+The teeth beside it keep the scan's spacing. Where a neighbour touches the tooth (a contact point), anywhere
+along its way out, CONTACT_GAP (4 mm, ~1 mm at life size: the robot's precision) of the neighbour is left out
+(`env.shaved` voxels). The bone top is at the jaw's crest by the tooth; the bone is the jaw (and the teeth's
+sockets, filled: the env drills the tooth's own), within the usual block, less the neighbouring teeth.
+Without a jaw: the block, its top at the tooth's neck. The drill has a long surgical bur (12.5 cm here, ~3 cm
+at life size), so the hand holding it stays clear of the crowns. Bone within SEPTUM (6 mm) of a neighbour
+is not drilled: it cracks away when the tooth, drilled free, is gripped. For plug the tray is deep enough
+for the roots.
 
 A neighbouring tooth is a fixed mesh: drawn as the model has it, solid (its convex hull) to the arms, the
 cube, the drill and the scalpel. Touching it with anything but the soft gum fails the episode (`info["touched_tooth"]`), and the
@@ -47,6 +56,7 @@ from .aloha_env import ACUTE_SINK, AlohaPlugEnv, _axis_quat, _fmt, _quat_mul, bo
 from .geometry import Geometry
 from .xray import geometry_from_measurements, load_tooth_3d, measure_tooth_3d, split_teeth
 
+PLUG_ROOM = 0.003     # m: plug, the scanned tooth: room round its roots in the socket
 SEPTUM = 0.006        # m: bone this close to a neighbouring tooth is a thin septum: it breaks away, it is not drilled
 CONTACT_GAP = 0.004   # m: where a neighbour touches the cube or its cones (contact points), it is cleared by this much (~1 mm at life size: the robot's precision)
 SLAB = 0.006         # m: height of the convex pieces a neighbouring tooth is made of, for contact
@@ -160,11 +170,12 @@ def _tooth_axis(vox, meas):
 
 # ---------------------------------------------------------------- the environment
 class XrayJawEnv(AlohaPlugEnv):
-    """AlohaPlugEnv in the jaw of an X-ray 3D model (`jaw_scene`). Only the moving cube (no straight one);
-    it leans `acute_deg` as in AlohaPlugEnv. Observation: AlohaPlugEnv's without the second cube (30)."""
+    """AlohaPlugEnv in the jaw of an X-ray 3D model (`jaw_scene`): the scanned tooth (or with
+    `real_tooth=False` the cone cube) is the object, at its tilt in the scan. Observation: AlohaPlugEnv's
+    without the second cube (30)."""
 
-    def __init__(self, scene: JawScene, task: str = "unplug", **kw):
-        self.scene = scene
+    def __init__(self, scene: JawScene, task: str = "unplug", real_tooth: bool = True, **kw):
+        self.scene, self.real_tooth = scene, real_tooth
         kw.pop("second_cube", None)
         super().__init__(task=task, geometry=scene.geometry, second_cube=False, **kw)
         m = self.model
@@ -173,7 +184,12 @@ class XrayJawEnv(AlohaPlugEnv):
         self._cube_geoms = list(self._cube_geoms) + self._teeth_geoms      # felt and broken like the cube
         self._other_geoms = set(self._teeth_geoms)                          # no gum inside them
         self._touched_tooth = False
-        if scene.geometry.cone_length > 0.036:
+        if self.real_tooth:
+            self._tips = self._apexes.copy()                     # its roots' ends, for how far out it is
+            solid = set(i for i in range(m.ngeom) if m.geom_contype[i] or m.geom_conaffinity[i])
+            self._cube_geoms = [i for i in self._cube_geoms if i in solid]   # not its drawn surface
+            self.max_steps = 3500 if self.gum else 3000
+        elif scene.geometry.cone_length > 0.036:
             self.max_steps = 3000 if self.gum else 2500
         self._home = self._settle_home()
 
@@ -218,6 +234,110 @@ class XrayJawEnv(AlohaPlugEnv):
         self.seat_quat = _quat_mul(self.st.quat, _axis_quat([0, 0, 1], self.acute))
         self.out_dir = self.st.R @ self.out_local
         self.grip_tilt = np.pi / 2 - theta                         # the right hand comes down the tooth's axis
+        if self.real_tooth:
+            self._object_points()
+
+    # ------------------------------------------------------------ the scanned tooth itself
+    def _object_points(self):
+        """The tooth's voxels in the object's frame (as the cube's: x down its axis into the bone, the neck at
+        x = cube_half), its roots' centrelines (with radii) and apexes, and the cube-sized stand-ins the parent
+        class reads (cone length = how far the roots reach past the neck)."""
+        sc, h, c, s_ = self.scene, self.g.cube_half, np.cos(self.acute), np.sin(self.acute)
+        Rz = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+        P = self._tf(np.argwhere(sc.teeth[sc.target]).astype(float), sc.teeth_frame)
+        self._tooth_st = P
+        L = (P - self.seat_local) @ Rz
+        self._tooth_obj = L
+        # root centrelines: slice by slice below the neck, each slice's parts followed down
+        chains, v = [], self.voxel_m
+        for lo in np.arange(h, L[:, 0].max() + 1e-9, v):
+            Q = L[(L[:, 0] >= lo) & (L[:, 0] < lo + v)]
+            if not len(Q):
+                continue
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+            pairs = cKDTree(Q).query_pairs(1.5 * v, output_type="ndarray")
+            n, lab = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), (len(Q), len(Q))))
+            for comp in range(n):
+                q = Q[lab == comp]
+                cen, r = q.mean(0), np.sqrt(len(q) * v * v / np.pi) + v / 2
+                near = [ch for ch in chains if np.linalg.norm(ch[-1][0][1:] - cen[1:]) < max(ch[-1][1], 2 * v)
+                        and lo - ch[-1][0][0] < 2.5 * v]
+                if near:
+                    near[0].append((cen, r))
+                else:
+                    chains.append([(cen, r)])
+        chains = [ch for ch in chains if len(ch) >= 3]
+        self._root_P = np.array([p for ch in chains for p, _ in ch])
+        self._root_r = np.array([r for ch in chains for _, r in ch])
+        self._apexes = np.array([ch[-1][0] + [ch[-1][1] * 0.5, 0, 0] for ch in chains])
+        self.n_roots_found = len(chains)
+        import dataclasses as dc
+        self.g = dc.replace(self.g, cone_length=float(max(L[:, 0].max() - h, 0.01)), bend=0.0)
+        self.root_reach = self.g.cone_length
+        self.tray_h = max(self.tray_h, self.root_reach + 0.012)     # plug: a tray deep enough for its roots
+        # where the right hand holds it: up its axis from the object's centre, at the crown's middle
+        self.grip_up = float(np.clip(-(L[:, 0].min() + h) / 2 + 0.004, 0.0, 0.016))
+
+    def _drill_sockets(self):
+        """As AlohaPlugEnv's; for plugging the scanned tooth back, its socket has PLUG_ROOM round the roots (a
+        socket cleaned out after the extraction), so the crown can be steered clear of its neighbours."""
+        super()._drill_sockets()
+        if self.task == "plug" and self.real_tooth:
+            m = self.model
+            ids = np.array(sorted(self._sweep_cells(self._bone, self.seat_pos, self.seat_quat, self.out_dir, 14, PLUG_ROOM)), dtype=int)
+            if len(ids):
+                m.geom_conaffinity[ids] = 0
+                m.geom_rgba[ids, 3] = 0.0
+                self.drilled = int((m.geom_conaffinity[self._bone] == 0).sum())
+                self._bone_aff0 = m.geom_conaffinity[self._bone].copy()
+                self._bone_rgba0 = m.geom_rgba[self._bone].copy()
+
+    def _cone_points(self):
+        if not getattr(self, "real_tooth", False):
+            return super()._cone_points()
+        return self._root_P, self._root_r
+
+    def _object_xml(self):
+        if not getattr(self, "real_tooth", False):
+            return None, None
+        self._scene_xml()
+        return self._obj_parts
+
+    def _tooth_xml(self):
+        """The scanned tooth as the moving object: its own surface drawn; solid as its crown's convex hull
+        (`cube`) and its roots in convex slices (`cone*`: the parts that sit tight in the bone)."""
+        from scipy import ndimage
+        from scipy.spatial import ConvexHull
+        from skimage import measure
+        sc, h, L, v = self.scene, self.g.cube_half, self._tooth_obj, self.voxel_m
+        c, s_ = np.cos(self.acute), np.sin(self.acute)
+        Rz = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+        vox = ndimage.gaussian_filter(np.pad(sc.teeth[sc.target], 1).astype(np.float32), 0.8)
+        V, F, _, _ = measure.marching_cubes(vox, 0.5, step_size=2)
+        Vo = (self._tf(V - 1.5, sc.teeth_frame) - self.seat_local) @ Rz
+        assets = (f'\n        <mesh name="tooth_vis" vertex="{_fmt(Vo)}" face="{" ".join(map(str, F.ravel()))}"/>'
+                  f'\n        <mesh name="tooth_ghost" vertex="{_fmt(Vo)}" face="{" ".join(map(str, F.ravel()))}"/>')
+        r = v / 2
+        corners = np.array([[i, j, k] for i in (-r, r) for j in (-r, r) for k in (-r, r)])
+        crown = L[L[:, 0] <= h]
+        pieces = [("cube", (crown[:, None] + corners[None]).reshape(-1, 3))]
+        pieces += [(f"cone{n}_0", S) for n, S in enumerate(self._slabs(L[L[:, 0] > h]))]
+        geoms = ['<geom name="tooth_vis" type="mesh" mesh="tooth_vis" contype="0" conaffinity="0" group="1" '
+                 'rgba="0.97 0.95 0.88 1"/>']
+        for name, S in pieces:
+            S = S[ConvexHull(S).vertices]
+            assets += f'\n        <mesh name="tooth_{name}" vertex="{_fmt(S)}"/>'
+            geoms.append(f'<geom name="{name}" type="mesh" mesh="tooth_{name}" group="3" rgba="0.95 0.75 0.2 0"/>')
+        m = self.g.density * len(L) * v ** 3
+        com = L.mean(0)
+        C = np.cov((L - com).T) + np.eye(3) * v * v / 12
+        I = m * (np.trace(C) * np.eye(3) - C)
+        inertial = (f'<inertial pos="{_fmt(com)}" mass="{m:.5f}" fullinertia="{I[0, 0]:.4e} {I[1, 1]:.4e} {I[2, 2]:.4e} '
+                    f'{I[0, 1]:.4e} {I[0, 2]:.4e} {I[1, 2]:.4e}"/>')
+        body = inertial + "\n            " + "\n            ".join(geoms)
+        ghost = '<geom name="target_tooth" type="mesh" mesh="tooth_ghost" contype="0" conaffinity="0" density="0" rgba="0.2 0.8 0.4 0.2"/>'
+        return assets, (body, ghost)
 
     def _acute_floor(self) -> float:
         """How deep the cube's lowest corner is below the bone top."""
@@ -241,9 +361,15 @@ class XrayJawEnv(AlohaPlugEnv):
             L = (P - self.seat_local) @ Rz                          # cube frame
             m = CONTACT_GAP + self.voxel_m / 2
             inside = (np.abs(L[:, 1]) < h + m) & (np.abs(L[:, 2]) < h + m) & (L[:, 0] < h + m)
-            Q, rad = self._cone_points()                            # and clear of the cones
-            d, i = cKDTree(Q).query(L)
-            inside |= d < rad[i] + m
+            if self.real_tooth:                                     # clear of the tooth itself, all the way out
+                inside[:] = False
+                T = cKDTree(self._tooth_obj)
+                for kk in np.arange(0.0, 0.12, self.voxel_m):
+                    inside |= T.query(L + [kk, 0, 0])[0] < self.voxel_m + m
+            else:
+                Q, rad = self._cone_points()                        # and clear of the cones
+                d, i = cKDTree(Q).query(L)
+                inside |= d < rad[i] + m
             self.shaved += int(inside.sum())
             P = P[~inside]
             if len(P) and np.abs(P[:, 1] - self.seat_local[1]).min() <= ROW_REACH:
@@ -316,6 +442,9 @@ class XrayJawEnv(AlohaPlugEnv):
                 assets += f'\n        <mesh name="xtooth{k}_{n}" vertex="{_fmt(S)}"/>'
                 bodies += (f'\n        <geom name="xtooth{k}_{n}" type="mesh" mesh="xtooth{k}_{n}" contype="0" '
                            f'conaffinity="10" solref="0.005 1" solimp="0.95 0.99 0.001" group="3" rgba="0.96 0.94 0.86 0"/>')
+        if getattr(self, "real_tooth", False):
+            a2, self._obj_parts = self._tooth_xml()
+            assets += a2
         self._xml_parts = (assets, bodies)
         return self._xml_parts
 

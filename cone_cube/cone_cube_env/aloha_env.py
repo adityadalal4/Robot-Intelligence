@@ -268,7 +268,8 @@ def drill_xml(side: int = 1, bit_len: float = DRILL_LEN) -> str:
 def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: bool = False,
                     gum: np.ndarray | None = None, gum_half: float = 0.0025, sheets=(), flap=(),
                     flap_boxes=(), flap_contype: int = 3, tray=None, tight=None, drill_side: int = 1,
-                    bone=None, extra_assets: str = "", extra_bodies: str = "", drill_len: float = DRILL_LEN) -> Path:
+                    bone=None, extra_assets: str = "", extra_bodies: str = "", drill_len: float = DRILL_LEN,
+                    object_body: str | None = None, target_body: str | None = None) -> Path:
     """Write the ALOHA + cone-cube scene next to a copy of gym-aloha's assets; return its path. `bone` (cell
     centres in the station frame, half size) replaces the default block; `extra_assets` and `extra_bodies`
     are added to the scene's assets and world (both empty by default: the scene is then as before)."""
@@ -388,12 +389,11 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
         <camera name="station" pos="{_fmt(focus + [-0.22, 0.24, 0.21])}" mode="targetbody" target="station_focus" fovy="50"/>
         <body name="object" pos="{_fmt(seat_pos)}" quat="{_fmt(seat_quat)}" childclass="cone_cube">
             <freejoint name="object_free"/>
-            {_inertial(g)}
-            {object_geoms(g, "", True, "0.85 0.45 0.15 1", "0.95 0.75 0.2 1")}
+            {object_body if object_body is not None else _inertial(g) + chr(10) + "            " + object_geoms(g, "", True, "0.85 0.45 0.15 1", "0.95 0.75 0.2 1")}
         </body>
         {second}
         <body name="target" mocap="true" pos="{_fmt(seat_pos)}" quat="{_fmt(seat_quat)}">
-            {object_geoms(g, "target_", False, "0.2 0.8 0.4 0.2", "0.2 0.8 0.4 0.2")}
+            {target_body if target_body is not None else object_geoms(g, "target_", False, "0.2 0.8 0.4 0.2", "0.2 0.8 0.4 0.2")}
         </body>
         {flap_body}
     </worldbody>
@@ -419,6 +419,7 @@ class AlohaPlugEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": 50}
     grip_tilt = TILT        # the right gripper's tilt down from level (90 degrees less the cube's lean)
     bit_len = DRILL_LEN     # the drill's bit
+    tray_h = TRAY_H         # plug: the tray's height
 
     def __init__(self, task: str = "plug", render_mode: str | None = None, geometry: Geometry | None = None,
                  max_step: float = 0.01, start_gap=(0.02, 0.05), start_offset: float = 0.02,
@@ -446,8 +447,8 @@ class AlohaPlugEnv(gym.Env):
         tray = None
         if task == "plug":
             cy, h = self.seat_local[1], self.g.cube_half
-            self.tray_st = Station(self.g, pos=TRAY_XY, yaw=self.st.yaw, height=TRAY_H, ymid=cy)
-            cells, half = bone_cells(self.g, depth=TRAY_H, y_range=(cy - 0.045, cy + 0.045))
+            self.tray_st = Station(self.g, pos=TRAY_XY, yaw=self.st.yaw, height=self.tray_h, ymid=cy)
+            cells, half = bone_cells(self.g, depth=self.tray_h, y_range=(cy - 0.045, cy + 0.045))
             self._tray_origin = self.tray_st.to_world([h, cy, h])
             self.tray_seat = self.tray_st.to_world(self.seat_local)
             tray = (self._tray_origin, [self.tray_st.to_world(c) - self._tray_origin for c in cells], self.st.quat, half)
@@ -477,7 +478,7 @@ class AlohaPlugEnv(gym.Env):
             tight=("object2" if which == "second" else "object", self.seat_pos, self.seat_quat)
             if task == "unplug" and self.solid else None, drill_side=self.drill_side,
             bone=self._bone_grid(), extra_assets=self._scene_xml()[0], extra_bodies=self._scene_xml()[1],
-            drill_len=self.bit_len)))
+            drill_len=self.bit_len, object_body=self._object_xml()[0], target_body=self._object_xml()[1])))
         self.incisions: list = []          # cut lines on the fixed sheet, world (start, end) pairs
         self.incisions_flap: list = []     # and on the flap, in the flap's frame
         self._blade_prev = None
@@ -606,6 +607,10 @@ class AlohaPlugEnv(gym.Env):
     def _scene_xml(self) -> tuple[str, str]:
         """Extra (assets, world bodies) for the scene; none here. A subclass can add to the scene here."""
         return "", ""
+
+    def _object_xml(self) -> tuple:
+        """(object body contents, target ghost contents) in place of the cone cube's; None: the cone cube."""
+        return None, None
 
     def _gum_cells(self) -> np.ndarray:
         """Centres (station frame) of the gum cells. One sheet: a GUM_THICK cap over each plugged-in cube
@@ -1246,7 +1251,7 @@ class AlohaPlugEnv(gym.Env):
         R = np.zeros(9)
         mujoco.mju_quat2Mat(R, self.obj_quat)
         tips = self.obj_pos + self._tips @ R.reshape(3, 3).T
-        return float(TRAY_H - tips[:, 2].min())
+        return float(self.tray_h - tips[:, 2].min())
 
     def pulled_out(self) -> float:
         """How far (m) the object has moved out of its seat, along its (angled) plug axis."""

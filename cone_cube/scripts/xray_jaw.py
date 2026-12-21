@@ -1,10 +1,11 @@
-"""Take a tooth out of the jaw of an X-ray 3D model: the scripted expert in `XrayJawEnv`.
+"""Take the scanned tooth out of the jaw of an X-ray 3D model, or put it back: the scripted expert in `XrayJawEnv`.
 
     MUJOCO_GL=egl python scripts/xray_jaw.py teeth.occ.npy --jaw jaw.occ.npy \
         --teeth-mask teeth_mask.png --jaw-mask jaw_mask.png --tooth 1            # two xray-sam3d runs
     ... scripts/xray_jaw.py labels.npy                 # one labelled grid: 0 nothing, 1 jaw, 2.. teeth
     ... scripts/xray_jaw.py teeth.occ.npy              # teeth only: the usual bone block round them
     ... --task plug --episodes 5 --no-gum
+    ... --cube                                         # the cone cube sized from the tooth instead
 
 Saves aloha_<task>_jaw.gif of the first episode and jaw_scene.png. The expert is scripts/scripted_plug.py's,
 with its drilling kept clear of the neighbouring teeth: every bore is cut short (or left out) where the bit
@@ -48,19 +49,35 @@ class JawExpert(Expert):
         return kept
 
 
+    def __init__(self, env):
+        import scripted_plug
+        scripted_plug.GRIP_UP = getattr(env, "grip_up", 0.016)     # the scanned tooth: hold its crown's middle
+        super().__init__(env)
+
     def __call__(self):
         """Plug: the cube goes in between its neighbours with only millimetres to spare. It hangs a few degrees
         off the seat's angle in the grip (the wrist cannot pitch to correct it), which swings its cone tips
         toward a neighbour if it is steered by a point near its top. So it is steered by its cone tips while they
-        pass the neighbouring crowns, then (once they are in the socket) by the point midway down its cones:
+        pass the neighbouring crowns, then (once they are in the socket) by the point midway down its cones, and
+        by its crown once they are half in:
         lined up above the seat, its tips above the crowns, then lowered slowly along the seat's axis; the
         socket straightens it."""
         e = self.env
+        if self.phase == "pull" and getattr(e, "real_tooth", False):
+            a = super().__call__()                               # the scanned tooth: out slowly, it may
+            a[:3] *= 0.35                                        # pivot a little in the grip
+            return a
         if e.task != "plug" or self.phase not in ("line_up", "insert"):
             return super().__call__()
         import mujoco
         # the tips while they pass the crowns, the cones' middle once they are in the socket
-        mid = e.g.cone_extent / 2 if e.tip_depth() > 0.005 else e.g.cube_half + 0.8 * e.g.cone_extent
+        # the crown once the roots are half in (the socket holds them; the crown passes its neighbours' crowns)
+        depth = e.tip_depth()
+        if getattr(e, "real_tooth", False):                     # its socket has room: the crown as soon as it is in
+            mid = e.g.cube_half + 0.8 * e.g.cone_extent if depth <= 0.005 else 0.0
+        else:
+            mid = (e.g.cube_half + 0.8 * e.g.cone_extent if depth <= 0.005 else
+                   e.g.cone_extent / 2 if depth < 0.5 * e.g.cone_extent else 0.0)
 
         def point(pos, quat):
             R = np.zeros(9)
@@ -75,8 +92,8 @@ class JawExpert(Expert):
                 self.phase, self.t = "insert", 0
         else:
             a, dist = self._go(e.pinch_point() + (seat - here))
-            a[:3] *= 0.3
-            if dist < 0.0015 or (self.t > 400 and dist < 0.004):
+            a[:3] *= 0.3 if depth <= 0.0 else 0.1               # slowly once in the socket: it guides the roots
+            if dist < 0.0015 or (self.t > 600 and dist < 0.004):
                 self.phase, self.t = "release", 0
         return np.r_[a, 0, 0, 0, 2 * self.lgrip - 1]
 
@@ -124,6 +141,7 @@ if __name__ == "__main__":
     ap.add_argument("--task", choices=["unplug", "plug"], default="unplug")
     ap.add_argument("--episodes", type=int, default=1)
     ap.add_argument("--no-gum", action="store_true")
+    ap.add_argument("--cube", action="store_true", help="the cone cube sized from the tooth, not the scanned tooth itself")
     a = ap.parse_args()
     sc = jaw_scene(a.teeth, jaw=a.jaw, tooth=a.tooth, teeth_mask=a.teeth_mask, jaw_mask=a.jaw_mask)
-    run(sc, a.task, a.episodes, gum=not a.no_gum)
+    run(sc, a.task, a.episodes, gum=not a.no_gum, real_tooth=not a.cube)

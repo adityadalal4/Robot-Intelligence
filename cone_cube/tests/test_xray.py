@@ -91,6 +91,8 @@ def main():
     ok &= check(f"jaw scene: tooth {sc.target} of {len(sc.teeth)} taken out", sc.target == 1 and len(sc.teeth) == 3)
     env = XrayJawEnv(sc, task="unplug", gum=False)
     env.reset(seed=0)
+    ok &= check(f"   the scanned tooth itself is the object: {env.n_roots_found} roots, reaching {100 * env.root_reach:.1f} cm",
+                env.n_roots_found == 2 and env.model.geom("tooth_vis").id >= 0)
     ok &= check(f"   upright tooth stands upright: lean {env.lean_deg:.1f} deg", env.lean_deg < 8)
     ok &= check(f"   neighbours at the scan's spacing, not touching the cube at the start ({len(env._nb)} of them)",
                 len(env._nb) == 2 and not env.touching_other())
@@ -101,16 +103,26 @@ def main():
             _, _, term, trunc, info = env.step(ex())
             if term or trunc:
                 break
-        ok &= check(f"   expert unplugs it: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
+        ok &= check(f"   expert unplugs the tooth: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
                     info["is_success"] and not info["touched_tooth"])
-        env = XrayJawEnv(sc, task="plug", gum=False)
-        env.reset(seed=1)
+        for real in (True, False):
+            env = XrayJawEnv(sc, task="plug", gum=False, real_tooth=real)
+            env.reset(seed=1)
+            ex, info = JawExpert(env), {}
+            for _ in range(env.max_steps):
+                _, _, term, trunc, info = env.step(ex())
+                if term or trunc:
+                    break
+            ok &= check(f"   expert plugs {'the tooth' if real else 'the cone cube'} back in between them: success "
+                        f"{info['is_success']}, touched a tooth {info['touched_tooth']}", info["is_success"] and not info["touched_tooth"])
+        env = XrayJawEnv(sc, task="unplug", gum=False, real_tooth=False)
+        env.reset(seed=0)
         ex, info = JawExpert(env), {}
         for _ in range(env.max_steps):
             _, _, term, trunc, info = env.step(ex())
             if term or trunc:
                 break
-        ok &= check(f"   expert plugs it back in between them: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
+        ok &= check(f"   expert unplugs the cone cube too: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
                     info["is_success"] and not info["touched_tooth"])
     print("all passed" if ok else "SOME FAILED")
     return 0 if ok else 1

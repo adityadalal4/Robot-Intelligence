@@ -189,12 +189,14 @@ X-ray, GPU or SAM.
 
 ## The tooth in its jaw, from an X-ray 3D model
 
-`cone_cube_env/xray_scene.py` puts the robot in the jaw of an X-ray 3D model. The tooth to take out is the cone
-cube, standing where it is in the scan, at its tilt. The jaw bone round it is the bone the drill cuts. The
-teeth beside it are fixed and must not be touched. They keep the scan's spacing: nothing is moved apart.
+`cone_cube_env/xray_scene.py` puts the robot in the jaw of an X-ray 3D model. The robot plugs and unplugs the
+**scanned tooth itself**, with its own crown and roots, where it stands in the scan and at its tilt. No cone
+cube is made. The jaw bone round it is the bone the drill cuts. The teeth beside it are fixed and must not be
+touched. They keep the scan's spacing: nothing is moved apart.
 
-![The cube between its neighbours, at the scan's spacing](media/jaw_scene.png)
-![Unplugging it from the jaw](media/aloha_unplug_jaw.gif)
+![The scanned tooth between its neighbours, at the scan's spacing](media/jaw_scene.png)
+![Unplugging the scanned tooth from the jaw](media/aloha_unplug_jaw.gif)
+![Plugging it back in between its neighbours](media/aloha_plug_jaw.gif)
 
 ```bash
 python scripts/xray_jaw.py labels.npy                    # one labelled grid: 0 nothing, 1 jaw bone, 2, 3, ... teeth
@@ -205,41 +207,44 @@ python scripts/xray_jaw.py teeth.occ.npy --jaw jaw.occ.npy --teeth-mask teeth.pn
 The last form takes two runs of xray-sam3d's `scripts/infer.py` on the same X-ray: one with a mask of the
 teeth, one with a mask of the jaw. Each prediction comes scaled to its own box, so both 2D masks are needed to
 line the two grids up in the image. Depth is centred, since one X-ray has none. `--tooth N` picks the tooth,
-counted left to right; the default is the middle one. Add `--task plug` or `--no-gum` as needed.
+counted left to right; the default is the middle one. Add `--task plug` or `--no-gum` as needed. `--cube` puts
+back the cone cube sized from the tooth.
 
 How the scene is built:
-- **The cube.** The tooth gives the cube its shape, as in the section above: the crown is the 4 cm cube and
-  the roots are the cones. The whole model is scaled by that same factor, then only turned and moved, never
-  stretched.
-- **Tilt.** The cube's lean is the tilt of the tooth's crown in the scan (`env.lean_deg`; 6 degrees for the
-  test tooth). It replaces the fixed 30 degrees of the two-cube scene. The right gripper's wrist is set to
-  match, so it comes down the tooth's axis.
-- **Neighbours.** They stay at the scan's spacing. The cube is as wide as the whole crown, so where a
-  neighbour touches it or its cones, at a contact point, 4 mm of that neighbour is left out (about 1 mm at
-  life size, the robot's precision). Each neighbour is a mesh, and it is solid as a stack of convex slices
-  6 mm high.
+- **Scale.** The whole model is scaled so the tooth's crown is 4 cm wide, the size the ALOHA hand is made to
+  hold. It is otherwise only turned and moved, never stretched.
+- **The tooth.** It is drawn with its own surface from the scan. For contact, its crown is one convex piece and
+  its roots are convex slices 6 mm high, which sit tight in the bone. The expert plans its drilling round the
+  roots' centrelines, and the root tips say how far out the tooth is.
+- **Tilt.** The tooth keeps the tilt of its crown in the scan (`env.lean_deg`; 6 degrees for the test tooth).
+  The right gripper's wrist is set to match, so it comes down the tooth's axis.
+- **Neighbours.** They stay at the scan's spacing. Where a neighbour touches the tooth anywhere along its way
+  out, at a contact point, 4 mm of that neighbour is left out (about 1 mm at life size, the robot's
+  precision). Each neighbour is a mesh, and it is solid as a stack of convex slices 6 mm high.
 - **Bone.** The bone top is at the jaw's crest next to the tooth.
 - **Drill.** It has a long surgical bur: 12.5 cm here, about 3 cm at life size. That keeps the hand holding
   it clear of the neighbouring crowns.
-- **Septum.** The thin strip of bone between the cube's cones and a neighbour (under 6 mm) is not drilled.
-  The drill could not reach it without touching the tooth. It cracks away once the tooth is drilled free and
-  gripped (`info["septum_broken"]`).
+- **Septum.** The thin strip of bone between the roots and a neighbour (under 6 mm) is not drilled. The drill
+  could not reach it without touching the tooth. It cracks away once the tooth is drilled free and gripped
+  (`info["septum_broken"]`).
+- **Unplug.** The hand grips the crown's middle and pulls slowly along the tooth's axis.
+- **Plug.** The tooth starts in a tray deep enough for its roots. Its socket has 3 mm of room round the
+  roots, like a socket cleaned out after extraction. It is lowered slowly in between its neighbours, steered
+  by its root tips while they pass the crowns, then by its crown.
 
-Touching a neighbour with the robot, a tool or the cube fails the episode (`info["touched_tooth"]`); the soft
+Touching a neighbour with the robot, a tool or the tooth fails the episode (`info["touched_tooth"]`); the soft
 gum flap brushing it does not. The drill bit touching a neighbour counts as breaking it (`info["cube_broken"]`).
-The hand holding the drill feels a neighbour as it feels the cube.
-
-- **Plugging it back in.** The cube is lowered in between its neighbours slowly. It is steered by its cone tips
-  while they pass the crowns, then by the middle of its cones once they are in the socket. It hangs a few
-  degrees off in the grip, and steering by its top would swing the tips into a neighbour.
+The hand holding the drill feels a neighbour as it feels the tooth.
 
 **Results.** These come from a synthetic jaw: three two-rooted molars with roots bent 30 degrees, in a block of
-jaw bone. Unplug with gum succeeds 3/3 in 1549 steps: no tooth touched, the cube not broken, 226 bone cells
-drilled. Plug with gum succeeds 6/6, from different tray positions, in about 533 steps, with no tooth touched.
-Both also work without gum (`tests/test_xray.py --run`). These results are from one synthetic jaw, not a real
-scan.
+jaw bone. The roots reach 6.4 cm at scene scale.
+- Unplug with gum succeeds 2/2 in 1361 steps: no tooth touched, nothing broken, 319 bone cells drilled.
+- Plug with gum succeeds 5/5, from different tray positions, in about 577 steps, with no tooth touched.
+- Without gum, both succeed too, and so does the cone-cube version (`tests/test_xray.py --run`).
+- Plug counts as done when the tooth is within the 6 mm success limit on its way into the socket, so every
+  run ends with a 5.7 mm position error.
 
-![Plugging it back in between its neighbours](media/aloha_plug_jaw.gif)
+These results are from one synthetic jaw, not a real scan.
 
 ## Force-controlled version (`ConeCube-v0`)
 
@@ -309,7 +314,7 @@ accurate. The socket is four walls (back, two sides, top) on the table, open tow
 | `cone_cube_env/xray.py` | Your X-ray (or xray-sam3d's 3D output) to the task's tooth model |
 | `scripts/xray_to_model.py` | X-ray to mask, measurements, 3D mesh and robot scene; `--run` runs the expert on it |
 | `scripts/make_test_xray.py` | Draws a synthetic periapical X-ray of a two-rooted molar |
-| `cone_cube_env/xray_scene.py` | `XrayJawEnv`: the tooth in its jaw, the neighbouring teeth beside it, from an X-ray 3D model |
+| `cone_cube_env/xray_scene.py` | `XrayJawEnv`: the scanned tooth itself in its jaw, the neighbouring teeth beside it, from an X-ray 3D model |
 | `scripts/xray_jaw.py` | Runs the expert on a jaw scene (drilling kept clear of the teeth); saves `aloha_<task>_jaw.gif` |
 | `tests/test_xray.py` | Checks of the X-ray path on synthetic teeth and a synthetic jaw |
 | `scripts/scripted_plug.py` | Scripted ALOHA expert for plug and unplug; saves `aloha_<task>.gif` |
