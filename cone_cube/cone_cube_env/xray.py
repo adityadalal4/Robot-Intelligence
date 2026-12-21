@@ -476,7 +476,7 @@ def tooth_from_3d(path, tooth: int | None = None, level: float = 0.5) -> dict:
 # ---------------------------------------------------------------- model
 # ---------------------------------------------------------------- a jaw from one real X-ray (2D -> 3D)
 def jaw_from_xray(image, teeth_masks, jaw_mask=None, crown_vox: float = 16.0, depth_ratio: float = 0.95,
-                  bone_depth: float = 1.3, refine: bool = True) -> np.ndarray:
+                  bone_depth: float = 1.3, refine: bool = True, level: bool = True) -> np.ndarray:
     """A labelled 3D grid of a few teeth in their jaw bone (0 nothing, 1 bone, 2, 3, ... teeth left to right;
     x = image right, y = depth, z = image up), from one real X-ray: the image and a mask (or polygon) per
     tooth, crown and roots, e.g. the outlines in a panoramic or periapical dataset, or SAM's. `jaw_scene` and
@@ -488,6 +488,9 @@ def jaw_from_xray(image, teeth_masks, jaw_mask=None, crown_vox: float = 16.0, de
     * A rough outline (a dataset's polygon round the whole tooth) is refined in the X-ray (`refine`): the tooth
       is what is brighter than the bone round it inside the outline, so the roots come apart where the X-ray
       shows bone between them.
+    * The X-ray is first turned so the bite (occlusal) plane is level: the line through the tops of the
+      erupted teeth (`level`). A panoramic tips the back teeth; a tooth's tilt is measured against the bite,
+      as a dentist does, not against the picture's edge.
     * The bone is the X-ray's own bone: the bright, connected region below the alveolar crest (the line
       through the teeth's necks), round the roots, unless `jaw_mask` gives it. Across, it is `bone_depth`
       times as wide as the widest tooth.
@@ -513,6 +516,8 @@ def jaw_from_xray(image, teeth_masks, jaw_mask=None, crown_vox: float = 16.0, de
     masks.sort(key=lambda m: np.argwhere(m)[:, 1].mean())
     if refine:
         masks = [_refine_tooth(img, m) for m in masks]
+    if level:
+        img, masks, jaw_mask = _level(img, masks, jaw_mask)
     # outlines drawn by hand overlap: each pixel goes to the tooth it is deepest inside
     depth = np.stack([ndimage.distance_transform_edt(m) for m in masks])
     owner = np.where(depth.max(0) > 0, depth.argmax(0), -1)
@@ -578,6 +583,131 @@ def jaw_from_xray(image, teeth_masks, jaw_mask=None, crown_vox: float = 16.0, de
                 inside = ((xs_[:, None] - c) / w) ** 2 + (y[None, :] / (w * depth_ratio)) ** 2 <= 1.0
                 out[a:b, :, z][inside] = 2 + k
     return out
+
+
+def find_teeth(image, box=None, n: int | None = None, points=None, upper: bool = False, boxes=None) -> list[np.ndarray]:
+    """The teeth in the important part of an X-ray (`box` = x0, y0, x1, y1 round the tooth to take out and its
+    neighbours, crowns and roots), each a full-image mask, left to right. `points`, one (x, y) click on each
+    tooth's crown, says which teeth there are; without them the crowns are found along the top of the teeth
+    (`n` of them if given). Teeth are what is brighter than the bone round them, pulp filled; neighbours
+    meet along the darker line between them (a watershed from each crown). Most dependable: `boxes`, one round
+    each tooth (crown and roots; `box` is then their union): each tooth is found in its own box."""
+    import cv2
+    from scipy import ndimage
+    from skimage.segmentation import watershed
+    img = load_xray(image) if isinstance(image, (str, Path)) else np.asarray(image)
+    img = img.astype(np.float32) / (255.0 if img.max() > 1.5 else 1.0)
+    if boxes is not None:
+        boxes = [[float(v) for v in bx] for bx in boxes]
+        box = [min(bx[0] for bx in boxes), min(bx[1] for bx in boxes), max(bx[2] for bx in boxes), max(bx[3] for bx in boxes)]
+        points = [((bx[0] + bx[2]) / 2, (bx[3] - 0.2 * (bx[3] - bx[1])) if upper else (bx[1] + 0.2 * (bx[3] - bx[1])))
+                  for bx in boxes]
+    x0, y0, x1, y1 = [int(round(v)) for v in box]
+    crop = img[y0:y1, x0:x1]
+    if upper:
+        crop = crop[::-1]
+    size = np.sqrt(crop.size)
+    blur = cv2.GaussianBlur(crop, (0, 0), max(1.0, 0.006 * size))
+    hp = blur - cv2.GaussianBlur(blur, (0, 0), 0.12 * size)         # the local background taken off
+    v8 = ((hp - hp.min()) / max(np.ptp(hp), 1e-9) * 255).astype(np.uint8)
+    _, bright = cv2.threshold(v8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    bright = bright > 0
+    if boxes is not None:                                           # each tooth brighter than the bone in its box
+        bright = np.zeros_like(bright)
+        for bx in boxes:
+            a0, b0, a1, b1 = [int(round(v)) for v in (bx[0] - x0, bx[1] - y0, bx[2] - x0, bx[3] - y0)]
+            if upper:
+                b0, b1 = crop.shape[0] - b1, crop.shape[0] - b0
+            sub = v8[max(b0, 0):b1, max(a0, 0):a1]
+            t, _ = cv2.threshold(sub, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            bright[max(b0, 0):b1, max(a0, 0):a1] |= sub > t
+    bright = ndimage.binary_opening(bright, iterations=max(1, int(0.01 * size)))
+    bright = ndimage.binary_fill_holes(ndimage.binary_closing(bright, iterations=max(1, int(0.015 * size))))
+    if not bright.any():
+        raise ValueError("no tooth found in the box: draw it round the teeth, crowns and roots")
+    hgt = crop.shape[0]
+    if points is not None:                                          # a click on each crown
+        seeds = [(int(round(x - x0)), int(round((y1 - 1 - y) if upper else (y - y0)))) for x, y in points]
+    else:                                                           # the crowns: along the top of the teeth
+        top = np.argmax(bright, 0).astype(float)
+        top[~bright.any(0)] = np.nan
+        band = np.zeros_like(bright)
+        for c in range(bright.shape[1]):
+            if not np.isnan(top[c]):
+                band[int(top[c]):int(top[c] + 0.2 * hgt), c] = True
+        prof = ndimage.gaussian_filter1d((bright & band).sum(0).astype(float), 0.03 * crop.shape[1])
+        prof_hi = cv2.GaussianBlur(blur, (0, 0), 0.02 * size)
+        lum = np.array([prof_hi[band[:, c], c].mean() if band[:, c].any() else 0 for c in range(bright.shape[1])])
+        score = ndimage.gaussian_filter1d(prof * lum, 0.02 * crop.shape[1])
+        from scipy.signal import find_peaks
+        cols = np.nonzero(score > 0.15 * score.max())[0]
+        if n is None:                                               # a molar's crown is about half as wide as
+            n = max(2, int(round((cols[-1] - cols[0]) / (0.5 * hgt))))   # the tooth is tall
+        # the n crowns: the top of the teeth cut at its n - 1 deepest dips (the contacts between them)
+        dips, props = find_peaks(-score[cols[0]:cols[-1] + 1], distance=max(3, int(0.6 * (cols[-1] - cols[0]) / n)))
+        dips = np.sort(dips[np.argsort(props.get("prominences", -score[dips + cols[0]]))[::-1][:n - 1]]) + cols[0] \
+            if len(dips) else np.array([], int)
+        if len(dips):
+            dips = np.sort(dips[np.argsort(score[dips])[: n - 1]])
+        edges = [cols[0], *dips, cols[-1] + 1]
+        peaks = [a0 + int(np.argmax(score[a0:a1])) for a0, a1 in zip(edges[:-1], edges[1:]) if a1 > a0]
+        seeds = [(int(c), int(top[c] + 0.08 * hgt)) for c in peaks if not np.isnan(top[c])]
+    markers = np.zeros(bright.shape, np.int32)
+    r = max(2, int(0.03 * size))
+    for k, (cx, cy) in enumerate(seeds):
+        cv2.circle(markers, (cx, cy), r, k + 1, -1)
+    markers[~ndimage.binary_dilation(bright, iterations=max(1, int(0.01 * size)))] = len(seeds) + 1   # not tooth
+    lab = watershed(-blur, markers)
+    masks = []
+    for k in range(len(seeds)):
+        mm = (lab == k + 1) & bright
+        if boxes is not None:                                       # and in its own box
+            bx = boxes[k]
+            inb = np.zeros_like(mm)
+            a0, b0, a1, b1 = [int(round(v)) for v in (bx[0] - x0, bx[1] - y0, bx[2] - x0, bx[3] - y0)]
+            if upper:
+                b0, b1 = crop.shape[0] - b1, crop.shape[0] - b0
+            inb[max(b0, 0):b1, max(a0, 0):a1] = True
+            mm &= inb
+        cl, nc = ndimage.label(mm)
+        here = cl[min(seeds[k][1], hgt - 1), min(seeds[k][0], mm.shape[1] - 1)]
+        if nc and here == 0:
+            here = np.argmax(ndimage.sum(mm, cl, range(1, nc + 1))) + 1
+        mm = ndimage.binary_fill_holes(cl == here) if nc else mm
+        if mm.sum() < 0.01 * bright.size:
+            continue
+        m = np.zeros(img.shape, bool)
+        m[y0:y1, x0:x1] = mm[::-1] if upper else mm
+        masks.append(m)
+    return sorted(masks, key=lambda m: np.argwhere(m)[:, 1].mean())
+
+
+def _level(img, masks, jaw_mask=None):
+    """Turn the X-ray (and masks) so the line through the erupted teeth's crown tops is level. Erupted: tops
+    within a fifth of a tooth's height of the highest; an impacted tooth lies lower and is left out."""
+    import cv2
+    tops = []
+    for m in masks:
+        ys, xs = np.nonzero(m)
+        cut = ys.min() + 0.1 * (ys.max() - ys.min())
+        tops.append((xs[ys <= cut].mean(), ys[ys <= cut].mean(), ys.max() - ys.min()))
+    hi = min(t[1] for t in tops)
+    up = [t for t in tops if t[1] - hi <= 0.2 * t[2]]
+    if len(up) < 2:
+        return img, masks, jaw_mask
+    A = np.polyfit([t[0] for t in up], [t[1] for t in up], 1)
+    ang = float(np.degrees(np.arctan(A[0])))
+    if abs(ang) < 1.0:
+        return img, masks, jaw_mask
+    c = (float(np.mean([t[0] for t in up])), float(np.mean([t[1] for t in up])))
+    R = cv2.getRotationMatrix2D(c, ang, 1.0)
+    H, W = img.shape[:2]
+    turn = lambda a, f: cv2.warpAffine(np.asarray(a, np.float32), R, (W, H), flags=f)  # noqa: E731
+    img = turn(img, cv2.INTER_LINEAR)
+    masks = [turn(m, cv2.INTER_NEAREST) > 0.5 for m in masks]
+    if jaw_mask is not None and not isinstance(jaw_mask, (str, Path)):
+        jaw_mask = turn(jaw_mask, cv2.INTER_NEAREST) > 0.5
+    return img, masks, jaw_mask
 
 
 def _refine_tooth(img, m):

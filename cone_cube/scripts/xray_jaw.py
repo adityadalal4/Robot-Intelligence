@@ -37,18 +37,34 @@ class JawExpert(Expert):
     def _bore_plan(self, interfere=0.004):
         bores = super()._bore_plan(interfere)
         e, cube_gap = self.env, self.gap
-        self.gap = lambda line: min(cube_gap(line), float(e.tooth_gap(line).min()))   # noqa: E731
-        kept = []
+        # the drill slows by the nearest tooth: a neighbour, or the scanned tooth's own solid shape
+        self.gap = lambda line: min(cube_gap(line), float(e.tooth_gap(line).min()), float(e.own_gap(line).min()))  # noqa: E731
+        kept = self._clip(bores)
+        self.cut_short = len(bores) - sum(np.allclose(b[1], o[1]) for b, o in zip(kept, bores))
+        return kept
+
+    def _clip(self, bores):
+        """Each bore cut short where it would come too near a tooth: a neighbour, or the scanned tooth itself
+        (its own shape, roots and all, at its lean)."""
+        e, kept = self.env, []
         for start, end in bores:
             n = max(int(np.linalg.norm(end - start) / 0.001), 2)
             line = start + np.linspace(0, 1, n)[:, None] * (end - start)
-            # by a neighbour, or by the scanned tooth itself (its own shape, roots and all, at its lean)
             bad = np.flatnonzero((e.tooth_gap(line) < TOOTH_CLEAR) | (e.own_gap(line) < OWN_CLEAR))
             if len(bad) and bad[0] <= 2:
                 continue                                  # no room to start this bore by a tooth
             kept.append((start, line[bad[0] - 2] if len(bad) else end))
-        self.cut_short = len(bores) - sum(np.allclose(b[1], o[1]) for b, o in zip(kept, bores))
         return kept
+
+    def _clean_up(self):
+        """Bone still holding the tooth after the planned bores (a bore cut short by a tooth may leave a cell
+        beyond it): one straight bore into the side of the bone at each such cell, clipped the same way."""
+        from scripted_plug import BONE_WIDTH
+        e = self.env
+        side = e.drill_side
+        face = e.obj_pos[1] - side * (BONE_WIDTH / 2 + 0.012)
+        bores = [(np.array([T[0], face, T[2]]), np.array([T[0], T[1], T[2]])) for T in e.bone_targets()]
+        return self._clip(bores)
 
 
     def __init__(self, env):
@@ -67,6 +83,16 @@ class JawExpert(Expert):
         lined up above the seat, its tips above the crowns, then lowered slowly along the seat's axis; the
         socket straightens it."""
         e = self.env
+        if (self.phase == "tool_return" and hasattr(self, "plan0") and not getattr(self, "_cleaned", False)
+                and len(e.bone_targets())):                     # the drill in hand, its bores done
+            self._cleaned = True                                 # once: bone left after the planned bores
+            extra = self._clean_up()
+            if extra:
+                self.bores, self.phase, self.bstate, self.t, self.settle = extra, "bore", "to_start", 0, 0
+        if self.phase in ("rise", "over") and getattr(e, "real_tooth", False):
+            a = super().__call__()                               # plug: carried over gently, so it does not
+            a[:3] *= 0.5                                         # swing in the grip (it is held by its crown)
+            return a
         if self.phase == "pull" and getattr(e, "real_tooth", False):
             a = super().__call__()                               # the scanned tooth: out slowly, it may
             a[:3] *= 0.35                                        # pivot a little in the grip

@@ -65,7 +65,9 @@ from .geometry import Geometry
 from .xray import geometry_from_measurements, load_tooth_3d, measure_tooth_3d, split_teeth
 
 PLUG_ROOM = 0.003     # m: plug, the scanned tooth: room round its roots in the socket
+PLUG_SWING = 0.002    # plug: the tooth hangs a few degrees off in the grip, its roots swing this much more
 SEPTUM = 0.006        # m: bone this close to a neighbouring tooth is a thin septum: it breaks away, it is not drilled
+LUX_ZONE = 0.006      # bone this close to the scanned tooth's own root breaks off as it is luxated, undrilled
 CONTACT_GAP = 0.004   # m: where a neighbour touches the cube or its cones (contact points), it is cleared by this much (~1 mm at life size: the robot's precision)
 SLAB = 0.006         # m: height of the convex pieces a neighbouring tooth is made of, for contact
 AXIS_DRIFT = 12       # deg: the crown's own axis is trusted this far from the whole tooth's
@@ -401,13 +403,17 @@ class XrayJawEnv(AlohaPlugEnv):
                 continue
             P = self._tf(np.argwhere(t).astype(float), sc.teeth_frame)
             L = (P - self.seat_local) @ Rz                          # cube frame
-            m = CONTACT_GAP + self.voxel_m / 2
+            m = CONTACT_GAP + self.voxel_m / 2 + (PLUG_SWING if self.task == "plug" else 0.0)
             inside = (np.abs(L[:, 1]) < h + m) & (np.abs(L[:, 2]) < h + m) & (L[:, 0] < h + m)
-            if self.real_tooth:                                     # clear of the tooth itself, all the way out
-                inside[:] = False
-                T = cKDTree(self._tooth_obj)
+            if self.real_tooth:                                     # clear of the tooth itself, all the way out:
+                inside[:] = False                                   # its voxels and its solid pieces (convex
+                T = cKDTree(self._tooth_obj)                        # slices, which bulge past the voxels)
+                hulls = self._own_piece_hulls()
                 for kk in np.arange(0.0, 0.12, self.voxel_m):
-                    inside |= T.query(L - kk * d_obj)[0] < self.voxel_m + m
+                    Lk = L - kk * d_obj
+                    inside |= T.query(Lk)[0] < self.voxel_m + m
+                    gap = np.min([(Lk @ A.T - b).max(1) for A, b in hulls], axis=0)
+                    inside |= gap < m + 0.9 * self.voxel_m          # the neighbour's own pieces bulge too
             else:
                 Q, rad = self._cone_points()                        # and clear of the cones
                 d, i = cKDTree(Q).query(L)
@@ -422,6 +428,19 @@ class XrayJawEnv(AlohaPlugEnv):
         y0 = max(min(ys) - 0.01, self.seat_local[1] - ROW_REACH)
         y1 = min(max(ys) + 0.01, self.seat_local[1] + ROW_REACH)
         self._ridge = (np.array([h + BONE_H / 2, (y0 + y1) / 2, h]), np.array([BONE_H / 2, (y1 - y0) / 2, BONE_WIDTH / 2]))
+
+    def _own_piece_hulls(self):
+        """The tooth's solid pieces (crown, root slices) as half-spaces, in its own frame, as `_tooth_xml` makes them."""
+        from scipy.spatial import ConvexHull
+        L, h, r = self._tooth_obj, self.g.cube_half, self.voxel_m / 2
+        corners = np.array([[i, j, k] for i in (-r, r) for j in (-r, r) for k in (-r, r)])
+        crown = L[L[:, 0] <= h]
+        pieces = [(crown[:, None] + corners[None]).reshape(-1, 3)] + self._slabs(L[L[:, 0] > h])
+        out = []
+        for S in pieces:
+            hull = ConvexHull(S)
+            out.append((hull.equations[:, :3], -hull.equations[:, 3]))
+        return out
 
     def _bone_grid(self):
         self._place_model()
@@ -520,10 +539,16 @@ class XrayJawEnv(AlohaPlugEnv):
         return progress, success, info
 
     def bone_targets(self) -> np.ndarray:
-        """As AlohaPlugEnv's, less the thin septum by a neighbouring tooth (`SEPTUM`): the drill cannot take that
-        without touching the tooth; it breaks away when the tooth is pulled (see `step`)."""
+        """As AlohaPlugEnv's, less the thin septum by a neighbouring tooth (`SEPTUM`), and, for the scanned tooth,
+        the thin bone hugging its own root (cells centred within `LUX_ZONE` of it, ~1.5 mm at life size): the
+        drill cannot take either without touching a tooth; they break away as the gripped tooth is luxated
+        (see `step`)."""
         B = super().bone_targets()
-        return B[self.tooth_gap(B) >= SEPTUM] if len(B) and self._hulls else B
+        if len(B) and self._hulls:
+            B = B[self.tooth_gap(B) >= SEPTUM]
+        if len(B) and self.real_tooth:
+            B = B[self.own_gap(B) >= LUX_ZONE]
+        return B
 
     def step(self, action):
         tight = self._tight_eq is not None and bool(self.data.eq_active[self._tight_eq])
@@ -531,7 +556,7 @@ class XrayJawEnv(AlohaPlugEnv):
         if tight and not self.data.eq_active[self._tight_eq] and len(self._bone_block):
             m = self.model
             left = self._bone_block[m.geom_conaffinity[self._bone_block] > 0]
-            m.geom_conaffinity[left] = 0                      # the septum cracks away as the tooth is luxated
+            m.geom_conaffinity[left] = 0                      # the septum and the thin socket wall crack away
             m.geom_rgba[left, 3] = 0.0
             self.septum_broken = len(left)
         out[4]["septum_broken"] = getattr(self, "septum_broken", 0)

@@ -77,13 +77,21 @@ def main():
         jaw = None if jaw is None else jaw[::-1].copy()
     grid = jaw_from_xray(img, masks, jaw_mask=jaw, crown_vox=a.crown_vox)
     np.save(a.out, grid)
-    # the preview: the X-ray with the outlines, and the grid seen from the cheek side (bone grey, teeth white)
+    preview(img, masks, grid, Path(a.out).with_suffix(".png"))
+    n = grid.max() - 1
+    print(f"{a.out}: {grid.shape} voxels, {n} teeth, {(grid == 1).sum()} bone voxels")
+
+
+def preview(img, masks, grid, path, box=None, refine=True):
+    """The X-ray with each tooth as found in it, beside the 3D grid seen from the cheek side (bone grey,
+    teeth white)."""
+    H, W = img.shape[:2]
     ys, xs = np.nonzero(np.any(masks, axis=0))
     pad = int(0.25 * (ys.max() - ys.min()))
     y0, y1, x0, x1 = max(0, ys.min() - pad), min(H, ys.max() + pad), max(0, xs.min() - pad), min(W, xs.max() + pad)
     view = cv2.cvtColor(img[y0:y1, x0:x1].astype(np.uint8), cv2.COLOR_GRAY2BGR)
     for k, m in enumerate(masks):                          # the tooth as refined in the X-ray
-        m = _refine_tooth(img, m)
+        m = _refine_tooth(img, m) if refine else m
         cs, _ = cv2.findContours(m[y0:y1, x0:x1].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(view, cs, -1, [(80, 200, 80), (60, 60, 230), (230, 160, 40), (200, 80, 200)][k % 4], 2)
     side = np.zeros(grid.shape[::2][::-1], np.uint8)       # (z, x), z up
@@ -92,9 +100,9 @@ def main():
         side[(grid == k).any(1).T[::-1]] = 235
     side = cv2.resize(side, (int(side.shape[1] * view.shape[0] / side.shape[0]), view.shape[0]),
                       interpolation=cv2.INTER_NEAREST)
-    cv2.imwrite(str(Path(a.out).with_suffix(".png")), np.hstack([view, cv2.cvtColor(side, cv2.COLOR_GRAY2BGR)]))
-    n = grid.max() - 1
-    print(f"{a.out}: {grid.shape} voxels, {n} teeth, {(grid == 1).sum()} bone voxels")
+    if box is not None:
+        cv2.rectangle(view, (int(box[0]) - x0, int(box[1]) - y0), (int(box[2]) - x0, int(box[3]) - y0), (0, 220, 255), 2)
+    cv2.imwrite(str(path), np.hstack([view, cv2.cvtColor(side, cv2.COLOR_GRAY2BGR)]))
 
 
 if __name__ == "__main__":

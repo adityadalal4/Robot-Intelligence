@@ -145,6 +145,10 @@ def main():
     low = low[low[:, 2] < low[:, 2].min() + 0.3 * np.ptp(low[:, 2])]          # the roots' lower part
     ok &= check(f"jaw_from_xray: {g.max() - 1} teeth, bone, the middle tooth's two roots apart",
                 g.max() == 4 and (g == 1).sum() > 0 and (np.abs(low[:, 0] - x_mid) > 1).all())
+    from cone_cube_env.xray import find_teeth
+    found = find_teeth(img, boxes=[(p[:, 0].min(), p[:, 1].min(), p[:, 0].max(), p[:, 1].max()) for p in polys])
+    ok &= check(f"find_teeth: a box round each tooth finds {len(found)} teeth, each in its own box",
+                len(found) == 3 and all(abs(np.argwhere(m)[:, 1].mean() - cx) < 15 for m, cx in zip(found, (90, 210, 330))))
     if "--run" in sys.argv:                                    # slow: the scripted expert takes it out
         from xray_jaw import JawExpert
         ex, info = JawExpert(env), {}
