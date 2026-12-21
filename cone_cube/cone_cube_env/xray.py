@@ -452,8 +452,10 @@ def measure_tooth_3d(vox: np.ndarray, up=(0.0, 0.0, 1.0)) -> dict:
         raise ValueError("could not find the roots below the crown")
     e = np.array([0.0, 0.0, 1.0])
     tilt = float(np.degrees(np.arccos(np.clip(abs(a @ e), -1, 1))))
+    lo = np.floor(-((np.argwhere(vox) - c) @ a).max()) - 2                # the axis position of slice 0
     return dict(units="voxel", tilt_deg=tilt, crown_down=bool(a @ np.asarray(up) < 0), length=H, neck_row=neck,
-                crown_width=float(span[:neck].max()), crown_height=float(neck), n_roots=len(roots), roots=roots)
+                crown_width=float(span[:neck].max()), crown_height=float(neck), n_roots=len(roots), roots=roots,
+                _axis=a, _neck_point=c + a * -(lo + neck))
 
 
 def tooth_from_3d(path, tooth: int | None = None, level: float = 0.5) -> dict:

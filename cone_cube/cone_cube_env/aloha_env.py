@@ -228,10 +228,12 @@ def scalpel_xml() -> str:
         </body>"""
 
 
-def drill_rest(side: int = 1):
+def drill_rest(side: int = 1, bit_len: float = DRILL_LEN):
     """Drill pose lying on its stand: handle along world x, bit pointing at the bone (side 1: from the front,
-    along +y; side -1: from behind, along -y, the drill turned half round)."""
+    along +y; side -1: from behind, along -y, the drill turned half round). A longer bit than DRILL_LEN: the
+    stand is that much further from the bone."""
     x, y = DRILL_XY[side]
+    y = y - side * (bit_len - DRILL_LEN)
     return np.array([x, y, DRILL_STAND_TOP + 0.006]), (np.array([1.0, 0, 0, 0]) if side == 1 else np.array([0, 0, 0, 1.0]))
 
 
@@ -241,12 +243,13 @@ LEASH = 0.015          # how far an arm's mocap target may run ahead of its hand
 FEEL_ZONE = 0.0015                   # the hand feels a cube's hard surface from this far     # where the bit comes out of the handle (handle frame x)
 
 
-def drill_xml(side: int = 1) -> str:
+def drill_xml(side: int = 1, bit_len: float = DRILL_LEN) -> str:
     """A bone drill lying on a stand beside the bone: an angled handpiece, its handle along x and its bit
     sideways, so it bores into the bone's side face and never needs to go through a cube. The bit cuts bone
     (bit 2) and nothing else; touching a cube with it breaks the cube (see `cube_broken`)."""
     x, y = DRILL_XY[side]
-    pos, quat = drill_rest(side)
+    y = y - side * (bit_len - DRILL_LEN)
+    pos, quat = drill_rest(side, bit_len)
     top = DRILL_STAND_TOP
     # a ridge narrower than the handle, so the fingers close on the handle's sides above it
     stand = f'<geom name="dstand" type="box" pos="{x} {y} {top / 2}" size="0.035 0.0035 {top / 2}" rgba="0.35 0.35 0.4 1"/>'
@@ -257,15 +260,18 @@ def drill_xml(side: int = 1) -> str:
             <inertial pos="0 0 0" mass="0.03" diaginertia="2e-5 2e-5 2e-5"/>
             <geom name="drill_handle" type="box" size="{HANDLE_HALF} 0.006 0.006" condim="6" friction="2 0.3 0.02" rgba="0.85 0.55 0.15 1"/>
             <geom name="drill_head" type="box" pos="{DRILL_HEAD} 0.008 0" size="0.008 0.004 0.008" condim="4" friction="1 0.05 0.001" rgba="0.85 0.55 0.15 1"/>
-            <geom name="bit" type="cylinder" pos="{DRILL_HEAD} {0.012 + DRILL_LEN / 2} 0" quat="0.70710678 -0.70710678 0 0" size="{BIT_R} {DRILL_LEN / 2}" contype="2" conaffinity="0" margin="0.002" gap="0.002" rgba="0.7 0.72 0.75 1"/>
-            <site name="drill_tip" pos="{DRILL_HEAD} {0.012 + DRILL_LEN} 0" size="0.002"/>
+            <geom name="bit" type="cylinder" pos="{DRILL_HEAD} {0.012 + bit_len / 2} 0" quat="0.70710678 -0.70710678 0 0" size="{BIT_R} {bit_len / 2}" contype="2" conaffinity="0" margin="0.002" gap="0.002" rgba="0.7 0.72 0.75 1"/>
+            <site name="drill_tip" pos="{DRILL_HEAD} {0.012 + bit_len} 0" size="0.002"/>
         </body>"""
 
 
 def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: bool = False,
                     gum: np.ndarray | None = None, gum_half: float = 0.0025, sheets=(), flap=(),
-                    flap_boxes=(), flap_contype: int = 3, tray=None, tight=None, drill_side: int = 1) -> Path:
-    """Write the ALOHA + cone-cube scene next to a copy of gym-aloha's assets; return its path."""
+                    flap_boxes=(), flap_contype: int = 3, tray=None, tight=None, drill_side: int = 1,
+                    bone=None, extra_assets: str = "", extra_bodies: str = "", drill_len: float = DRILL_LEN) -> Path:
+    """Write the ALOHA + cone-cube scene next to a copy of gym-aloha's assets; return its path. `bone` (cell
+    centres in the station frame, half size) replaces the default block; `extra_assets` and `extra_bodies`
+    are added to the scene's assets and world (both empty by default: the scene is then as before)."""
     from gym_aloha.constants import ASSETS_DIR
 
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -275,6 +281,7 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
 
     meshes = "\n        ".join(f'<mesh name="cone_{k}" vertex="{_fmt(v)}"/>' for k, v in enumerate(cone_segments(g)))
     meshes += "".join(f'\n        <mesh name="gum_sheet{k}" vertex="{_fmt(v)}"/>' for k, v in enumerate(sheets))
+    meshes += extra_assets
     flap_body, flap_eq = "", ""
     if len(flap):
         # The part of the gum inside the outline cut: a body of its own, welded in place (it is part of the
@@ -310,7 +317,7 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
         # with; the sockets are drilled (cells switched off) once, at start-up, and the drill bores holes in it
         # at run time. Gum: soft cells over the cubes and the bone that the cubes and the right hand's fingers
         # collide with (bit 4); the scalpel cuts them.
-        centres, half = bone_cells(g)
+        centres, half = bone_cells(g) if bone is None else bone
         walls = "\n        ".join(
             f'<geom name="bone{i}" type="box" pos="{_fmt(st.to_world(c))}" quat="{_fmt(st.quat)}" size="{_fmt(half)}" '
             f'contype="0" conaffinity="10" solref="0.005 1" solimp="0.95 0.99 0.001" rgba="0.95 0.92 0.82 0.16"/>'
@@ -324,6 +331,7 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
             walls += "".join(
                 f'\n        <geom name="gum_sheet{k}" type="mesh" mesh="gum_sheet{k}" contype="0" conaffinity="0" '
                 f'group="1" rgba="0.86 0.42 0.52 1"/>' for k in range(len(sheets)))
+    walls += extra_bodies
     seat_pos, seat_quat = st.seated()
     # The drill locks in the left hand while its fingers hold it (set and switched at run time).
     drill_eq = ('\n        <weld name="drill_hold" body1="vx300s_left/gripper_link" body2="drill" active="false" '
@@ -374,7 +382,7 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
         <body mocap="true" name="mocap_right" pos="0.31718881 0.49999888 0.29525084"/>
         {walls}
         {scalpel_xml()}
-        {drill_xml(drill_side) if solid else ""}
+        {drill_xml(drill_side, drill_len) if solid else ""}
         {tray_body}
         <body name="station_focus" pos="{_fmt(focus)}"/>
         <camera name="station" pos="{_fmt(focus + [-0.22, 0.24, 0.21])}" mode="targetbody" target="station_focus" fovy="50"/>
@@ -409,6 +417,8 @@ def build_aloha_xml(g: Geometry, st: Station, second_cube: bool = False, solid: 
 
 class AlohaPlugEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": 50}
+    grip_tilt = TILT        # the right gripper's tilt down from level (90 degrees less the cube's lean)
+    bit_len = DRILL_LEN     # the drill's bit
 
     def __init__(self, task: str = "plug", render_mode: str | None = None, geometry: Geometry | None = None,
                  max_step: float = 0.01, start_gap=(0.02, 0.05), start_offset: float = 0.02,
@@ -465,7 +475,9 @@ class AlohaPlugEnv(gym.Env):
             self.g, self.st, second_cube, self.solid, gum, GUM_CELL / 2, sheets, flap, boxes,
             flap_contype=1 if task == "unplug" else 3, tray=tray,
             tight=("object2" if which == "second" else "object", self.seat_pos, self.seat_quat)
-            if task == "unplug" and self.solid else None, drill_side=self.drill_side)))
+            if task == "unplug" and self.solid else None, drill_side=self.drill_side,
+            bone=self._bone_grid(), extra_assets=self._scene_xml()[0], extra_bodies=self._scene_xml()[1],
+            drill_len=self.bit_len)))
         self.incisions: list = []          # cut lines on the fixed sheet, world (start, end) pairs
         self.incisions_flap: list = []     # and on the flap, in the flap's frame
         self._blade_prev = None
@@ -587,6 +599,14 @@ class AlohaPlugEnv(gym.Env):
         self.out_local = -np.array([np.cos(self.acute), np.sin(self.acute), 0.0])   # along its own axis
         self.out_dir = self.st.R @ self.out_local
 
+    def _bone_grid(self):
+        """The bone's cells (station frame centres, half size). A subclass can shape the bone here."""
+        return bone_cells(self.g)
+
+    def _scene_xml(self) -> tuple[str, str]:
+        """Extra (assets, world bodies) for the scene; none here. A subclass can add to the scene here."""
+        return "", ""
+
     def _gum_cells(self) -> np.ndarray:
         """Centres (station frame) of the gum cells. One sheet: a GUM_THICK cap over each plugged-in cube
         (its top and four sides, down to the bone top; cells inside a cube are removed at reset), joined by
@@ -679,7 +699,7 @@ class AlohaPlugEnv(gym.Env):
     def _block_estimate(self) -> np.ndarray:
         """Unplug: centres of the bone cells the cones sweep through on the way out (estimated here, before
         the model exists; `_bone_block` is the exact set)."""
-        cells, half = bone_cells(self.g)
+        cells, half = self._bone_grid()
         hit = np.zeros(len(cells), bool)
         for W, rad in self._sweep_out(14):
             for w, r in zip(W, rad):
@@ -1016,8 +1036,8 @@ class AlohaPlugEnv(gym.Env):
         self._yaw = 0.0
         # Pitch about the gripper's own y axis, in whichever direction points the fingers (local x) down.
         R = np.zeros(9)
-        mujoco.mju_quat2Mat(R, _quat_mul(self._base_quat, _axis_quat([0, 1, 0], TILT)))
-        self._tilt = TILT if R[6] < 0 else -TILT
+        mujoco.mju_quat2Mat(R, _quat_mul(self._base_quat, _axis_quat([0, 1, 0], self.grip_tilt)))
+        self._tilt = self.grip_tilt if R[6] < 0 else -self.grip_tilt
         self.data.mocap_quat[self._mocap_r] = self._grip_quat()
         # Left gripper: closed on the scalpel, pointing straight down, raised a little.
         base_l = self.data.mocap_quat[self._mocap_l].copy()
@@ -1149,7 +1169,7 @@ class AlohaPlugEnv(gym.Env):
 
     def _place_drill(self):
         self.data.eq_active[self._drill_eq] = 0
-        pos, quat = drill_rest(self.drill_side)
+        pos, quat = drill_rest(self.drill_side, self.bit_len)
         self.data.qpos[self._drill_qadr:self._drill_qadr + 3] = pos
         self.data.qpos[self._drill_qadr + 3:self._drill_qadr + 7] = quat
 
@@ -1162,8 +1182,8 @@ class AlohaPlugEnv(gym.Env):
 
     @property
     def drill_tip_rest(self) -> np.ndarray:
-        pos, _ = drill_rest(self.drill_side)
-        return pos + self.drill_side * np.array([DRILL_HEAD, 0.012 + DRILL_LEN, 0])
+        pos, _ = drill_rest(self.drill_side, self.bit_len)
+        return pos + self.drill_side * np.array([DRILL_HEAD, 0.012 + self.bit_len, 0])
 
     def drill_grip_point(self) -> np.ndarray:
         """Where to take hold of the drill: its handle near the head, from above."""

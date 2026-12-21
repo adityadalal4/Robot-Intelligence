@@ -1,6 +1,6 @@
 """Checks of the X-ray -> tooth model path, on synthetic teeth (no real X-ray, no GPU, no SAM needed).
 
-    python tests/test_xray.py
+    python tests/test_xray.py          # add --run to have the expert take the tooth out of the jaw scene (slow)
 """
 import sys
 import tempfile
@@ -78,6 +78,31 @@ def main():
     env = xray_env(g2, task="unplug", gum=False)
     obs, _ = env.reset(seed=0)
     ok &= check(f"AlohaPlugEnv on the model: obs {obs.shape}, {env.max_steps} steps", obs.shape == (37,))
+    # the jaw scene: three teeth in a jaw (a labelled grid), the middle one taken out
+    from cone_cube_env.xray_scene import XrayJawEnv, jaw_scene
+    x, y, z = np.meshgrid(*[np.arange(64)] * 3, indexing="ij")
+    lab = np.zeros(grid.shape, int)
+    lab[(np.abs(y - 32) <= 11) & (z <= 40) & ~grid] = 1
+    for k, t in enumerate(teeth):
+        lab[t] = 2 + k
+    with tempfile.TemporaryDirectory() as d:
+        np.save(Path(d) / "jaw.npy", lab)
+        sc = jaw_scene(Path(d) / "jaw.npy")
+    ok &= check(f"jaw scene: tooth {sc.target} of {len(sc.teeth)} taken out", sc.target == 1 and len(sc.teeth) == 3)
+    env = XrayJawEnv(sc, task="unplug", gum=False)
+    env.reset(seed=0)
+    ok &= check(f"   upright tooth stands upright: lean {env.lean_deg:.1f} deg", env.lean_deg < 8)
+    ok &= check(f"   neighbours at the scan's spacing, not touching the cube at the start ({len(env._nb)} of them)",
+                len(env._nb) == 2 and not env.touching_other())
+    if "--run" in sys.argv:                                    # slow: the scripted expert takes it out
+        from xray_jaw import JawExpert
+        ex, info = JawExpert(env), {}
+        for _ in range(env.max_steps):
+            _, _, term, trunc, info = env.step(ex())
+            if term or trunc:
+                break
+        ok &= check(f"   expert unplugs it: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
+                    info["is_success"] and not info["touched_tooth"])
     print("all passed" if ok else "SOME FAILED")
     return 0 if ok else 1
 
