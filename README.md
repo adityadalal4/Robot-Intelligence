@@ -176,6 +176,20 @@ python scripts/xray_to_robot.py my_xray.png --tooth-boxes 1824 820 1970 1091  19
    (`--task`), and saves GIFs. `--tooth K` picks the tooth (0 is the leftmost), and `--upper` handles
    upper teeth.
 
+**How the robot moves.** The left arm does the surgery and the right arm handles the tooth.
+
+- **Both tasks:** the left arm takes the scalpel from its stand, cuts the gum on both sides of the tooth (or of the empty
+  socket), puts the scalpel back, then lifts the loose gum flap off the bone and sets it aside.
+- **Unplug:** the left arm takes the drill and makes each planned bore straight in from the bone's side face. It slows
+  near a tooth and backs out at once if it feels one. Bone still holding the tooth gets one more bore, then the drill
+  goes back. The right hand comes down the tooth's axis, grips the crown, and pulls the tooth out slowly along its way
+  out (the axis, or the way past its neighbour for an impacted tooth), then lets go.
+- **Plug:** the right hand lifts the tooth out of a tray, carries it high and slowly over the socket, and lines it up
+  above the neighbouring crowns. It then lowers it down the socket's axis, steering by the root tips and slowing once
+  they are in, so the socket straightens the tooth. It lets go and backs away.
+
+More detail is in the [preprint](cone_cube/paper/preprint.pdf), section 2.5.
+
 <p align="center">
   <img src="cone_cube/media/xray_to_robot_found.png" alt="Two real panoramic X-rays with the three lower molars found in each from boxes alone, beside the 3D models built from them" width="720"><br>
   <em>Real panoramic X-rays (DENTEX train_588, top; train_291, bottom): the teeth found from boxes alone, beside the 3D model built from each.</em>

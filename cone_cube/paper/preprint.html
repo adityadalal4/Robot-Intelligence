@@ -67,11 +67,7 @@ periapical, rather than cone-beam CT.</p>
   <li>An evaluation on real panoramic radiographs, with every step released as code.</li>
 </ol>
 
-<figure>
-  <img src="../media/xray_to_robot_found.png" style="width:58%">
-  <figcaption><b>Figure 1.</b> Two real panoramic X-rays from DENTEX (top: <code>train_588</code>, bottom: <code>train_291</code>,
-  lower left molars 6, 7 and 8). Left: the teeth found from one box per tooth. Right: the 3D model built from each, seen from the cheek side.</figcaption>
-</figure>
+
 
 <h2>2&nbsp;&nbsp;Method</h2>
 <h3>2.1&nbsp;&nbsp;Finding the teeth and the bone</h3>
@@ -81,6 +77,12 @@ on the inverted, blurred image, seeded near the top of each box's crown, splits 
 Each mask is clipped to its box, reduced to the connected part holding its seed, and its holes are filled. The bone is the
 X-ray's own jaw: pixels brighter than the 10th percentile of non-tooth pixels, below the crest line through the teeth's necks
 (taken at one third of each tooth's height), closed and reduced to its largest component.</p>
+
+<figure>
+  <img src="../media/xray_to_robot_found.png" style="width:58%">
+  <figcaption><b>Figure 1.</b> Two real panoramic X-rays from DENTEX (top: <code>train_588</code>, bottom: <code>train_291</code>,
+  lower left molars 6, 7 and 8). Left: the teeth found from one box per tooth. Right: the 3D model built from each, seen from the cheek side.</figcaption>
+</figure>
 
 <h3>2.2&nbsp;&nbsp;From 2D to a 3D jaw</h3>
 <p>Panoramic X-rays tip the back teeth, which would read as a lean. The image is therefore rotated so that the line through the
@@ -106,6 +108,43 @@ away when the tooth is luxated, as the septum does. Any bone still holding the t
 The right arm then grips the crown, with its tilt limited to 10°, and pulls the tooth along its path of withdrawal. For plugging,
 the tooth is carried over and seated along the same path at reduced speed. During drilling, a radiograph-like projection of the
 scene is shown beside the camera view, so the drill is placed by the X-ray rather than by sight of the hidden roots.</p>
+
+<h3>2.5&nbsp;&nbsp;How the robot moves</h3>
+<p>The robot is driven by a scripted phase machine. At each control step every arm is given a small 3D move of its gripper's
+pinch point, capped per step, and an open/close command; the right hand also turns its wrist (yaw). Each phase sets a target and
+ends when the gripper, tool tip or tooth is within a few millimetres of it, or after a timeout. The left arm does the surgery;
+the right arm handles the tooth. Both use the same first stages:</p>
+<ol>
+  <li><b>Scalpel.</b> Left arm moves above the scalpel's stand, descends, closes, and lifts the blade out of its slot. It makes two cuts through
+    the gum, one on each side of the tooth (or of the empty socket, for plugging), which frees a flap. It returns the scalpel to its stand and lets go.</li>
+  <li><b>Gum flap.</b> Left arm goes down to the loose flap, pinches it, lifts it off the bone, carries it high over the jaw and sets it down
+    to the side. This exposes the bone. For a covered (impacted) tooth, the gum bulge over the crown goes with the flap.</li>
+</ol>
+<p><b>Unplugging</b> then continues:</p>
+<ol start="3">
+  <li><b>Drill.</b> Left arm picks up the angled drill the same way. For each planned bore it lines the bit up at the bone's side face and holds
+    it there until it settles. It then feeds straight in along the bore line in small steps, slowest where the bit is closest to a tooth
+    (1.2&ndash;6 mm per step). As soon as it feels a force at the bit (0.2&nbsp;N, i.e. a tooth surface about 3&nbsp;mm ahead) or reaches
+    the bore's end, it backs out along the same line. Bores run front to back and top to bottom. Any bone still holding the tooth then gets
+    one clean-up bore, and the drill goes back to its stand.</li>
+  <li><b>Grip.</b> Right hand opens and moves to a point up the tooth's own axis, turned to the tooth's yaw with its lean limited to 10°.
+    It comes down that axis onto the crown, closes, and holds still for 20 steps so it does not drag the tooth while closing.</li>
+  <li><b>Pull.</b> Right hand draws the tooth out along its path of withdrawal (its axis, or the way that clears its neighbour for an
+    impacted tooth) at about a third of normal speed, so the tooth does not pivot in the grip. Thin socket wall left on the root breaks
+    away here. It pulls until the root tips are clear of the bone, then opens and backs away up the same axis.</li>
+</ol>
+<p><b>Plugging</b> starts with the tooth standing in a tray beside the jaw. After the scalpel and flap stages (no drilling):</p>
+<ol start="3">
+  <li><b>Pick.</b> Right hand comes down the tooth's axis, grips the crown and pulls it up out of the tray.</li>
+  <li><b>Carry.</b> It rises straight up to a safe carry height, clear of everything, then moves across to above the socket. This is done
+    at half speed, because a tooth held by its crown swings in the grip if moved quickly.</li>
+  <li><b>Line up.</b> It lowers to a point 11&nbsp;cm (scene scale) up the socket's axis, high enough that the root tips are above the
+    neighbouring crowns. The wrist cannot pitch, so the tooth hangs a few degrees off the socket's angle. To keep the roots off the
+    neighbours it is steered by its root tips, not by the grip point.</li>
+  <li><b>Insert.</b> It goes down the socket's axis, at 30% speed until the roots enter and 10% after, steered by the crown once the
+    roots are in. The socket then straightens the tooth. When the tooth is seated within 1.5&nbsp;mm, the hand stays still while it opens,
+    then backs away up the axis.</li>
+</ol>
 
 <figure>
   <img src="strip_impacted.png" style="width:100%">
