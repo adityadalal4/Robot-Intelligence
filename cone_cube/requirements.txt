@@ -4,3 +4,8 @@ numpy>=1.22
 imageio>=2.9
 gym-aloha   # robot model for the ALOHA environments
 scipy       # convex hulls for the gum flap
+opencv-python-headless   # X-ray -> tooth model (cone_cube_env/xray.py)
+# optional, for xray.py:
+#   segment-anything + torch   SAM segmentation of the X-ray (else OpenCV GrabCut)
+#   trimesh                    reading xray-sam3d's .stl/.obj/.ply meshes (its .occ.npy needs nothing extra)
+#   pydicom                    DICOM X-rays

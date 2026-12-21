@@ -121,6 +121,72 @@ These checks fail as they should:
 - Without cutting, plug and unplug both fail. Pushed into uncut gum, the cube slips out of the hand.
 - Without drilling, unplug fails, because the cube stays tight.
 
+## Your own tooth from an X-ray
+
+`cone_cube_env/xray.py` turns a dental X-ray into the tooth model the plug and unplug tasks use. The crown becomes
+the cube and the roots become its cones, keeping the tooth's proportions. It is scaled so the crown is the 4 cm cube
+the ALOHA gripper is built for. The result is a `Geometry`, which `AlohaPlugEnv(geometry=...)` takes as it is; the
+default environments do not change.
+
+<p align="center">
+  <img src="media/xray_overlay.png" alt="A synthetic periapical X-ray with the segmented tooth outlined, next to the straightened tooth with its neck line and the two root centrelines" width="560"><br>
+  <sub>Synthetic test X-ray (<code>scripts/make_test_xray.py</code>): tooth outline found, then the tooth straightened, with neck and root lines.</sub>
+</p>
+
+**1. Segment and measure the tooth in the X-ray.**
+
+```bash
+python scripts/xray_to_model.py my_xray.png --box 120 40 360 470 --out my_tooth              # box round the tooth, pixels
+python scripts/xray_to_model.py my_xray.png --box ... --sam-checkpoint sam_vit_b_01ec64.pth  # segment with SAM
+```
+
+- The box (and any `--point` on the tooth) prompts SAM if you give a Segment Anything checkpoint. Without one,
+  OpenCV GrabCut does the segmenting.
+- It measures the tooth's tilt, crown width and height, the neck, the number of roots, and each root's length,
+  base and tip width, and bend.
+- It writes `mask.png`, `overlay.png`, `tooth_model.json`, `tooth_model.obj` (3D mesh) and `scene.png` (the robot
+  scene with your tooth).
+- `--run unplug` or `--run plug` also runs the scripted expert on the tooth and saves a GIF.
+
+**2. Optional: go 3D with [xray-sam3d](https://github.com/adityadalal4/xray-sam3d).** That repo fine-tunes
+SAM 3D Objects to predict a structure in 3D from one X-ray plus its 2D mask, including a dental model trained on
+ToothFairy2 CBCT. It needs a GPU (32 GB or more) and the SAM 3D checkpoints. Give it the X-ray and the `mask.png`
+from step 1, then feed its output back in:
+
+```bash
+python ../xray-sam3d/scripts/infer.py --sam3d-repo ../sam-3d-objects --config ../sam-3d-objects/checkpoints/hf/pipeline.yaml \
+    --ckpt runs/teeth/best.pt --image my_xray.png --mask my_tooth/mask.png --out my_tooth/tooth.stl
+python scripts/xray_to_model.py my_tooth/tooth.occ.npy --tooth 1 --out my_tooth --run unplug     # or tooth.stl
+```
+
+The 3D reader takes `infer.py`'s `.occ.npy` grid, a mesh (`.stl`, `.obj`, `.ply`; needs `trimesh`), or a
+`prepare_dental.py` `.npz` grid. A periapical film shows a few teeth, so it separates them and `--tooth` picks one,
+counted left to right. In 3D the roots are counted and measured round, rather than assumed from their outline.
+
+```python
+from cone_cube_env.xray import tooth_from_xray, tooth_from_3d, xray_env
+model = tooth_from_xray("my_xray.png", box=(120, 40, 360, 470))     # or tooth_from_3d("tooth.occ.npy", tooth=1)
+env = xray_env(model, task="unplug")                                # AlohaPlugEnv on your tooth
+```
+
+**Limits.**
+
+- The task's model has four identical cones, all bent the same way. A tooth's roots become four cones with the
+  roots' mean length, widths and bend.
+- At robot scale, roots longer than 4.5 cm (about 1.1 times the crown width) are shortened to 4.5 cm. That is as long
+  as the scripted expert can still drill free safely in time. Anything changed this way is printed and saved under
+  `measurements["clamped"]`.
+- Episodes on longer roots get more time (3000 steps with gum).
+- With 2D only, depth is assumed. This is a research tool and not for clinical use.
+
+**Checked on synthetic teeth, with gum.** A two-rooted molar measured from a 2D X-ray (25° roots) plugs in
+494 steps and unplugs in 2014. A three-rooted molar read from a 3D occupancy grid holding three teeth unplugs in 1913.
+No cube was broken. Both had roots that were too long and were shortened to 4.5 cm.
+
+`tests/test_xray.py` checks the whole path on synthetic teeth: root counts of 1 to 3, lengths and bends, teeth
+touching in one grid, both 3D file formats, the 2D X-ray, and the environment built on the result. It needs no real
+X-ray, GPU or SAM.
+
 ## Force-controlled version (`ConeCube-v0`)
 
 <p align="center">
@@ -186,6 +252,10 @@ accurate. The socket is four walls (back, two sides, top) on the table, open tow
 | `cone_cube_env/geometry.py` | Builds the cone meshes, the socket and the MuJoCo scene |
 | `cone_cube_env/env.py` | `ConeCube-v0`: force-controlled environment |
 | `cone_cube_env/aloha_env.py` | `AlohaPlug-v0` / `AlohaUnplug-v0`: ALOHA robot scene and environment |
+| `cone_cube_env/xray.py` | Your X-ray (or xray-sam3d's 3D output) to the task's tooth model |
+| `scripts/xray_to_model.py` | X-ray to mask, measurements, 3D mesh and robot scene; `--run` runs the expert on it |
+| `scripts/make_test_xray.py` | Draws a synthetic periapical X-ray of a two-rooted molar |
+| `tests/test_xray.py` | Checks of the X-ray path on synthetic teeth |
 | `scripts/scripted_plug.py` | Scripted ALOHA expert for plug and unplug; saves `aloha_<task>.gif` |
 | `scripts/scripted_insert.py` | Scripted baseline for `ConeCube-v0`; saves `insert.gif` |
 | `scripts/random_rollout.py` | Runs a random policy and saves `rollout.gif` |

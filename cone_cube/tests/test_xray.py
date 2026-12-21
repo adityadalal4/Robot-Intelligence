@@ -1,0 +1,86 @@
+"""Checks of the X-ray -> tooth model path, on synthetic teeth (no real X-ray, no GPU, no SAM needed).
+
+    python tests/test_xray.py
+"""
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+from cone_cube_env.xray import (geometry_from_measurements, load_tooth_3d, measure_tooth, measure_tooth_3d,  # noqa: E402
+                                segment_tooth, split_teeth, tooth_from_3d)
+
+
+def molar_3d(n=64, roots=2, bend_deg=30.0, crown=14.0, root_len=24.0, x0=32.0):
+    """Voxel molar standing along +z (crown up), like xray-sam3d's view frame: roots bend toward +x."""
+    x, y, z = np.meshgrid(*[np.arange(n, dtype=float)] * 3, indexing="ij")
+    v = np.zeros((n, n, n), bool)
+    top, neck = 56.0, 56.0 - crown
+    v |= (np.abs(x - x0) <= crown / 2) & (np.abs(y - 32) <= crown / 2) & (z <= top) & (z >= neck)
+    v |= (np.abs(x - x0) <= crown / 2 - 2) & (np.abs(y - 32) <= crown / 2 - 2) & (z < neck) & (z >= neck - 3)
+    offs = {1: [(0, 0)], 2: [(-3.6, 0), (3.6, 0)], 3: [(-4, -2.5), (4, -2.5), (0, 4)]}[roots]   # 3: a triangle
+    for ox, oy in offs:
+        px, py, pz = x0 + ox, 32 + oy, neck - 3
+        for t in np.linspace(0, 1, 120):
+            ang = np.deg2rad(bend_deg) * t
+            r = 3.2 * (1 - t) + 0.9 * t
+            v |= (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2 <= r ** 2
+            px += np.sin(ang) * root_len / 120
+            pz -= np.cos(ang) * root_len / 120
+    return v
+
+
+def check(name, cond):
+    print(("ok   " if cond else "FAIL ") + name)
+    return bool(cond)
+
+
+def main():
+    ok = True
+    # 3D: root count, length, bend, from a single molar
+    for roots, bend in ((1, 0.0), (2, 30.0), (3, 20.0)):
+        m = measure_tooth_3d(molar_3d(roots=roots, bend_deg=bend))
+        ok &= check(f"3D {roots}-root molar, bend {bend:.0f}: found {m['n_roots']} roots", m["n_roots"] == roots)
+        ok &= check(f"   bend measured {np.mean([r['bend_deg'] for r in m['roots']]):.1f} deg",
+                    abs(np.mean([r["bend_deg"] for r in m["roots"]]) - bend) < 8)
+        ok &= check(f"   root length {np.mean([r['length'] for r in m['roots']]):.1f} (drawn 27)",
+                    abs(np.mean([r["length"] for r in m["roots"]]) - 27) < 5)
+        ok &= check(f"   crown width {m['crown_width']:.0f} (drawn 15)", abs(m["crown_width"] - 15) <= 2)
+    # several teeth touching in one grid, as in a periapical film: split, left to right
+    grid = molar_3d(x0=14) | molar_3d(x0=30) | molar_3d(x0=46)
+    teeth = split_teeth(grid)
+    ok &= check(f"3 teeth in one grid: split into {len(teeth)}", len(teeth) == 3)
+    with tempfile.TemporaryDirectory() as d:
+        np.save(Path(d) / "teeth.occ.npy", grid.astype(np.float16))       # what xray-sam3d's infer.py saves
+        model = tooth_from_3d(Path(d) / "teeth.occ.npy", tooth=1)
+        ok &= check("tooth_from_3d on an .occ.npy", model["measurements"]["n_roots"] == 2)
+        bits = np.packbits(grid.reshape(-1))
+        np.savez_compressed(Path(d) / "s.npz", occ=bits, shape=grid.shape)  # prepare_dental.py's occ format
+        ok &= check("load an occ .npz", (load_tooth_3d(Path(d) / "s.npz") == grid).all())
+        g = model["geometry"]
+        ok &= check(f"geometry: cube {2 * g.cube_half:.3f} m, cones {g.cone_length:.3f} m, bend {np.degrees(g.bend):.0f} deg",
+                    0.015 <= g.cone_length <= 0.045 and g.cube_half == 0.02)
+    # 2D: segment and measure a synthetic periapical X-ray
+    from make_test_xray import molar
+    img = molar(tilt_deg=12, bend_deg=25)
+    m2 = measure_tooth(segment_tooth(img, box=(60, 30, 400, 540)))
+    ok &= check(f"2D X-ray: {m2['n_roots']} roots, bend {np.mean([r['bend_deg'] for r in m2['roots']]):.0f} deg (drawn 25)",
+                m2["n_roots"] == 2 and abs(np.mean([r["bend_deg"] for r in m2["roots"]]) - 25) < 8)
+    ok &= check(f"   crown {m2['crown_width']:.0f} px (drawn 150)", abs(m2["crown_width"] - 150) < 12)
+    g2 = geometry_from_measurements(m2)
+    ok &= check(f"   clamped to fit the task: {sorted(m2['clamped'])}", "cone_length" in m2["clamped"])
+    # the environment builds on the model
+    from cone_cube_env.xray import xray_env
+    env = xray_env(g2, task="unplug", gum=False)
+    obs, _ = env.reset(seed=0)
+    ok &= check(f"AlohaPlugEnv on the model: obs {obs.shape}, {env.max_steps} steps", obs.shape == (37,))
+    print("all passed" if ok else "SOME FAILED")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -140,6 +140,12 @@ never looks inside the bone.
 - Without cutting, both tasks fail.
 - Without drilling, unplug fails.
 
+**Your own tooth.** `cone_cube/scripts/xray_to_model.py` turns a dental X-ray into the tooth the robot plugs and
+unplugs. It segments the tooth (SAM, or GrabCut without a checkpoint) and measures the crown and roots. The crown
+becomes the cube and the roots its cones, at the robot's scale. For a 3D tooth, its mask goes to
+[xray-sam3d](https://github.com/adityadalal4/xray-sam3d) (SAM 3D fine-tuned on X-rays), and that repo's 3D output
+comes back in the same way. See [Your own tooth from an X-ray](cone_cube/README.md#your-own-tooth-from-an-x-ray).
+
 The folder also has `ConeCube-v0`, a robot-free version in which a force pushes the cube into a hollow socket.
 Details are in [`cone_cube/README.md`](cone_cube/README.md).
 
@@ -163,6 +169,7 @@ MUJOCO_GL=egl python scripts/scripted_plug.py --task unplug     # or --task plug
 | [`ACT.ipynb`](ACT.ipynb) | Getting started: sets up LeRobot and `gym-aloha`, and evaluates the pretrained ACT policy on the built-in cube-transfer task |
 | [`cone_cube/cone_cube_env/aloha_env.py`](cone_cube/cone_cube_env/aloha_env.py) | Cone-cube plug / unplug on ALOHA: upright bone, gum sheet and flap, scalpel, drill, tray |
 | [`cone_cube/scripts/scripted_plug.py`](cone_cube/scripts/scripted_plug.py) | Two-arm scripted expert: cut, lift the flap, drill, plug or unplug |
+| [`cone_cube/cone_cube_env/xray.py`](cone_cube/cone_cube_env/xray.py) | Your X-ray, or xray-sam3d's 3D output, to the task's tooth model |
 | [`readme.py`](readme.py) | Refreshes the stats section at the bottom of this README every day (GitHub Actions) |
 
 ## Acknowledgements
