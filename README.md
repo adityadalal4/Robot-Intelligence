@@ -185,17 +185,17 @@ and [dm_control](https://github.com/google-deepmind/dm_control). ACT and the ALO
 ---
 
 <!-- START -->
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-21
 
 1 stars · 0 forks · 0 open issues
 
 **Recent commits:**
 
-- 2026-12-19 · docs: daily README update
-- 2026-12-18 · docs: daily README update
-- 2026-12-17 · docs: daily README update
-- 2026-12-17 · Add ALOHA box-stacking task, scripted expert and ACT training pipeline
-- 2026-12-17 · Created using Colab
+- 2026-12-21 · Cone cube jaw scene: rounded solid bone, continuous gum, X-ray view, tilted and covered teeth
+- 2026-12-21 · Cone cube jaw scene: plug and unplug the scanned tooth itself
+- 2026-12-21 · Cone cube jaw scene: plug the tooth back in between its neighbours
+- 2026-12-21 · Cone cube: take the tooth out of its jaw, from an X-ray 3D model
+- 2026-12-21 · Cone cube: build the tooth from your own X-ray, or from xray-sam3d's 3D output
 
-**Files in repo:** 16
+**Files in repo:** 42
 <!-- END -->
