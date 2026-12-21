@@ -215,8 +215,9 @@ How the scene is built:
   test tooth). It replaces the fixed 30 degrees of the two-cube scene. The right gripper's wrist is set to
   match, so it comes down the tooth's axis.
 - **Neighbours.** They stay at the scan's spacing. The cube is as wide as the whole crown, so where a
-  neighbour touches it, at a contact point, 2 mm of that neighbour is left out. Each neighbour is a mesh, and
-  it is solid as a stack of convex slices 6 mm high.
+  neighbour touches it or its cones, at a contact point, 4 mm of that neighbour is left out (about 1 mm at
+  life size, the robot's precision). Each neighbour is a mesh, and it is solid as a stack of convex slices
+  6 mm high.
 - **Bone.** The bone top is at the jaw's crest next to the tooth.
 - **Drill.** It has a long surgical bur: 12.5 cm here, about 3 cm at life size. That keeps the hand holding
   it clear of the neighbouring crowns.
@@ -228,11 +229,17 @@ Touching a neighbour with the robot, a tool or the cube fails the episode (`info
 gum flap brushing it does not. The drill bit touching a neighbour counts as breaking it (`info["cube_broken"]`).
 The hand holding the drill feels a neighbour as it feels the cube.
 
+- **Plugging it back in.** The cube is lowered in between its neighbours slowly. It is steered by its cone tips
+  while they pass the crowns, then by the middle of its cones once they are in the socket. It hangs a few
+  degrees off in the grip, and steering by its top would swing the tips into a neighbour.
+
 **Results.** These come from a synthetic jaw: three two-rooted molars with roots bent 30 degrees, in a block of
-jaw bone. Unplug with gum succeeds in 1549 steps: no tooth touched, the cube not broken, 226 bone cells drilled.
-Unplug without gum also succeeds (`tests/test_xray.py --run`). **Plug does not work yet** at the scan's
-spacing: the cube has to be lowered in between its neighbours with about 2 mm to spare on each side. These
-results are from one synthetic jaw, not a real scan.
+jaw bone. Unplug with gum succeeds 3/3 in 1549 steps: no tooth touched, the cube not broken, 226 bone cells
+drilled. Plug with gum succeeds 6/6, from different tray positions, in about 533 steps, with no tooth touched.
+Both also work without gum (`tests/test_xray.py --run`). These results are from one synthetic jaw, not a real
+scan.
+
+![Plugging it back in between its neighbours](media/aloha_plug_jaw.gif)
 
 ## Force-controlled version (`ConeCube-v0`)
 

@@ -9,8 +9,8 @@
 Saves aloha_<task>_jaw.gif of the first episode and jaw_scene.png. The expert is scripts/scripted_plug.py's,
 with its drilling kept clear of the neighbouring teeth: every bore is cut short (or left out) where the bit
 would come within TOOTH_CLEAR of one, and it goes slowest near a tooth as near the cube. The thin septum of
-bone left by a neighbour breaks away when the tooth is pulled. Unplug works at the scan's spacing; plug
-(lowering the cube in between its neighbours, ~2 mm either side) does not yet.
+bone left by a neighbour breaks away when the tooth is pulled. Plug: the cube is lowered in between its
+neighbours slowly, steered by its cone tips while they pass the crowns (see JawExpert.__call__).
 """
 import argparse
 import sys
@@ -25,11 +25,12 @@ from cone_cube_env.aloha_env import BIT_R, FEEL_ZONE  # noqa: E402
 from cone_cube_env.xray_scene import XrayJawEnv, jaw_scene  # noqa: E402
 from scripted_plug import Expert  # noqa: E402
 
+LINE_UP = 0.11       # plug: lined up this far up the seat's axis, the cone tips above the neighbouring crowns
 TOOTH_CLEAR = BIT_R + FEEL_ZONE + 0.0025     # the bit's axis at least this far from a neighbouring tooth
 
 
 class JawExpert(Expert):
-    """scripted_plug's Expert, minding the neighbouring teeth when it drills."""
+    """scripted_plug's Expert, minding the neighbouring teeth when it drills and when it plugs."""
 
     def _bore_plan(self, interfere=0.004):
         bores = super()._bore_plan(interfere)
@@ -45,6 +46,39 @@ class JawExpert(Expert):
             kept.append((start, line[bad[0] - 2] if len(bad) else end))
         self.cut_short = len(bores) - sum(np.allclose(b[1], o[1]) for b, o in zip(kept, bores))
         return kept
+
+
+    def __call__(self):
+        """Plug: the cube goes in between its neighbours with only millimetres to spare. It hangs a few degrees
+        off the seat's angle in the grip (the wrist cannot pitch to correct it), which swings its cone tips
+        toward a neighbour if it is steered by a point near its top. So it is steered by its cone tips while they
+        pass the neighbouring crowns, then (once they are in the socket) by the point midway down its cones:
+        lined up above the seat, its tips above the crowns, then lowered slowly along the seat's axis; the
+        socket straightens it."""
+        e = self.env
+        if e.task != "plug" or self.phase not in ("line_up", "insert"):
+            return super().__call__()
+        import mujoco
+        # the tips while they pass the crowns, the cones' middle once they are in the socket
+        mid = e.g.cone_extent / 2 if e.tip_depth() > 0.005 else e.g.cube_half + 0.8 * e.g.cone_extent
+
+        def point(pos, quat):
+            R = np.zeros(9)
+            mujoco.mju_quat2Mat(R, quat)
+            return pos + R.reshape(3, 3)[:, 0] * mid
+        here, seat = point(e.obj_pos, e.obj_quat), point(e.seat_pos, e.seat_quat)
+        self.t += 1
+        if self.phase == "line_up":
+            a, dist = self._go(e.pinch_point() + (seat + e.out_dir * LINE_UP - here))
+            a[:3] *= 0.5
+            if dist < 0.002 or self.t > 250:
+                self.phase, self.t = "insert", 0
+        else:
+            a, dist = self._go(e.pinch_point() + (seat - here))
+            a[:3] *= 0.3
+            if dist < 0.0015 or (self.t > 400 and dist < 0.004):
+                self.phase, self.t = "release", 0
+        return np.r_[a, 0, 0, 0, 2 * self.lgrip - 1]
 
 
 def run(scene, task="unplug", episodes=1, gif=True, **kw):

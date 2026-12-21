@@ -48,7 +48,7 @@ from .geometry import Geometry
 from .xray import geometry_from_measurements, load_tooth_3d, measure_tooth_3d, split_teeth
 
 SEPTUM = 0.006        # m: bone this close to a neighbouring tooth is a thin septum: it breaks away, it is not drilled
-CONTACT_GAP = 0.002   # m: where a neighbour touches the cube or its cones (contact points), it is cleared by this much
+CONTACT_GAP = 0.004   # m: where a neighbour touches the cube or its cones (contact points), it is cleared by this much (~1 mm at life size: the robot's precision)
 SLAB = 0.006         # m: height of the convex pieces a neighbouring tooth is made of, for contact
 ROW_REACH = 0.10       # m: the bone (and the teeth kept) go at most this far along the bone from the cube
 

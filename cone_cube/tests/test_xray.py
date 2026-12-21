@@ -103,6 +103,15 @@ def main():
                 break
         ok &= check(f"   expert unplugs it: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
                     info["is_success"] and not info["touched_tooth"])
+        env = XrayJawEnv(sc, task="plug", gum=False)
+        env.reset(seed=1)
+        ex, info = JawExpert(env), {}
+        for _ in range(env.max_steps):
+            _, _, term, trunc, info = env.step(ex())
+            if term or trunc:
+                break
+        ok &= check(f"   expert plugs it back in between them: success {info['is_success']}, touched a tooth {info['touched_tooth']}",
+                    info["is_success"] and not info["touched_tooth"])
     print("all passed" if ok else "SOME FAILED")
     return 0 if ok else 1
 

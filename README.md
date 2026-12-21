@@ -145,7 +145,7 @@ unplugs. It segments the tooth (SAM, or GrabCut without a checkpoint) and measur
 becomes the cube and the roots its cones, at the robot's scale. For a 3D tooth, its mask goes to
 [xray-sam3d](https://github.com/adityadalal4/xray-sam3d) (SAM 3D fine-tuned on X-rays), and that repo's 3D output
 comes back in the same way. See [Your own tooth from an X-ray](cone_cube/README.md#your-own-tooth-from-an-x-ray). Given an X-ray 3D model of the jaw, `cone_cube/scripts/xray_jaw.py`
-takes the tooth out of it. The cube stands where the tooth is, at its tilt, with the neighbouring teeth at the scan's
+takes the tooth out of it, or plugs it back in. The cube stands where the tooth is, at its tilt, with the neighbouring teeth at the scan's
 spacing; they must not be touched. See [The tooth in its jaw](cone_cube/README.md#the-tooth-in-its-jaw-from-an-x-ray-3d-model).
 
 The folder also has `ConeCube-v0`, a robot-free version in which a force pushes the cube into a hollow socket.
