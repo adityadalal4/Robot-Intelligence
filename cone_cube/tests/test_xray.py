@@ -96,6 +96,31 @@ def main():
     ok &= check(f"   upright tooth stands upright: lean {env.lean_deg:.1f} deg", env.lean_deg < 8)
     ok &= check(f"   neighbours at the scan's spacing, not touching the cube at the start ({len(env._nb)} of them)",
                 len(env._nb) == 2 and not env.touching_other())
+    ok &= check("   bone drawn as one solid rounded ridge (its cells not drawn), the X-ray shows them",
+                env.model.geom("ridge_vis").rgba[3] == 1 and (env.model.geom_rgba[env._bone, 3] == 0).all()
+                and env.xray_view(120).shape == (120, 120, 3))
+    env_g = XrayJawEnv(sc, task="unplug")
+    YL, YR, _, _ = env_g._band()
+    ys = np.array([env_g.st.to_local(env_g.data.geom_xpos[i])[1] for i in env_g._gum_mine]) if len(env_g._gum_mine) else np.zeros(1)
+    c, b = env_g._ridge
+    ok &= check(f"   gum one layer along the whole ridge ({len(env_g._gum_sheet())} pieces), not over the teeth",
+                abs(YL - (c[1] - b[1])) < 1e-9 and ys.min() < c[1] - b[1] / 2 and ys.max() > c[1] + b[1] / 2
+                and not env_g.touching_other())
+    tilted = np.zeros_like(lab)                                # the middle tooth leaning 35 degrees into a neighbour
+    from scipy import ndimage
+    mid = ndimage.rotate(ndimage.shift(molar_3d(x0=32).astype(float), (0, 0, -6), order=0), -35, axes=(0, 2),
+                         reshape=False, order=1) > 0.5
+    nbrs = molar_3d(x0=10) | molar_3d(x0=54)
+    mid &= ~ndimage.binary_dilation(nbrs, iterations=2)
+    tilted[(np.abs(y - 32) <= 11) & (z <= 40) & ~(mid | nbrs)] = 1
+    for k, t in enumerate(split_teeth(mid | nbrs)):
+        tilted[t] = 2 + k
+    with tempfile.TemporaryDirectory() as d:
+        np.save(Path(d) / "tilted.npy", tilted)
+        env_i = XrayJawEnv(jaw_scene(Path(d) / "tilted.npy"), task="unplug")
+    ok &= check(f"   a tooth leaning {env_i.lean_deg:.0f} deg into its neighbour is impacted, its way out at "
+                f"{env_i.path_deg:.0f} deg, covered over by the gum", env_i.impacted and env_i._covered()
+                and env_i.path_deg < env_i.lean_deg and len(env_i._bump))
     if "--run" in sys.argv:                                    # slow: the scripted expert takes it out
         from xray_jaw import JawExpert
         ex, info = JawExpert(env), {}

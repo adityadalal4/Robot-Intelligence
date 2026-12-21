@@ -146,7 +146,8 @@ becomes the cube and the roots its cones, at the robot's scale. For a 3D tooth, 
 [xray-sam3d](https://github.com/adityadalal4/xray-sam3d) (SAM 3D fine-tuned on X-rays), and that repo's 3D output
 comes back in the same way. See [Your own tooth from an X-ray](cone_cube/README.md#your-own-tooth-from-an-x-ray). Given an X-ray 3D model of the jaw, `cone_cube/scripts/xray_jaw.py`
 takes the scanned tooth itself out of it, or plugs it back in (no cone cube is made). The tooth stands where it is in the scan, at its tilt, with the neighbouring teeth at the scan's
-spacing; they must not be touched. See [The tooth in its jaw](cone_cube/README.md#the-tooth-in-its-jaw-from-an-x-ray-3d-model).
+spacing; they must not be touched. The bone is a solid, rounded ridge with one continuous layer of gum on it; the drilling goes by an
+X-ray view shown beside the camera's. A tooth that is not straight comes out along the way that clears its neighbours, and the gum can cover it over. See [The tooth in its jaw](cone_cube/README.md#the-tooth-in-its-jaw-from-an-x-ray-3d-model).
 
 The folder also has `ConeCube-v0`, a robot-free version in which a force pushes the cube into a hollow socket.
 Details are in [`cone_cube/README.md`](cone_cube/README.md).

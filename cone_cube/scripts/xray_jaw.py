@@ -28,6 +28,7 @@ from scripted_plug import Expert  # noqa: E402
 
 LINE_UP = 0.11       # plug: lined up this far up the seat's axis, the cone tips above the neighbouring crowns
 TOOTH_CLEAR = BIT_R + FEEL_ZONE + 0.0025     # the bit's axis at least this far from a neighbouring tooth
+OWN_CLEAR = BIT_R + FEEL_ZONE                # and this far from the scanned tooth being taken out
 
 
 class JawExpert(Expert):
@@ -41,7 +42,8 @@ class JawExpert(Expert):
         for start, end in bores:
             n = max(int(np.linalg.norm(end - start) / 0.001), 2)
             line = start + np.linspace(0, 1, n)[:, None] * (end - start)
-            bad = np.flatnonzero(e.tooth_gap(line) < TOOTH_CLEAR)
+            # by a neighbour, or by the scanned tooth itself (its own shape, roots and all, at its lean)
+            bad = np.flatnonzero((e.tooth_gap(line) < TOOTH_CLEAR) | (e.own_gap(line) < OWN_CLEAR))
             if len(bad) and bad[0] <= 2:
                 continue                                  # no room to start this bore by a tooth
             kept.append((start, line[bad[0] - 2] if len(bad) else end))
@@ -53,6 +55,8 @@ class JawExpert(Expert):
         import scripted_plug
         scripted_plug.GRIP_UP = getattr(env, "grip_up", 0.016)     # the scanned tooth: hold its crown's middle
         super().__init__(env)
+        if getattr(env, "real_tooth", False):                    # out past its longest root
+            self.pull_len = max(0.08, env.tip_depth() + 0.03)
 
     def __call__(self):
         """Plug: the cube goes in between its neighbours with only millimetres to spare. It hangs a few degrees
@@ -98,19 +102,26 @@ class JawExpert(Expert):
         return np.r_[a, 0, 0, 0, 2 * self.lgrip - 1]
 
 
+def with_xray(env):
+    """The camera's view with the X-ray beside it: the X-ray is what the drilling goes by (the bone is solid)."""
+    img = env.render()
+    xr = env.xray_view(img.shape[0])
+    return np.concatenate([img, xr], 1)
+
+
 def run(scene, task="unplug", episodes=1, gif=True, **kw):
     env = XrayJawEnv(scene, task=task, render_mode="rgb_array" if gif else None, **kw)
     wins, frames = 0, []
     for seed in range(episodes):
         env.reset(seed=seed)
         if seed == 0 and gif:
-            imageio.imwrite("jaw_scene.png", env.render())
+            imageio.imwrite("jaw_scene.png", with_xray(env))
         ex = JawExpert(env)
         done_at, info, at_done = None, {}, {}
         for t in range(env.max_steps):
             _, _, term, trunc, info = env.step(ex())
             if gif and seed == 0 and t % 4 == 0:
-                frames.append(env.render())
+                frames.append(with_xray(env))
             if term and done_at is None:
                 done_at, at_done = t + 1, dict(info)           # the result: what follows is only filmed
             if done_at is not None and (not gif or seed or t > done_at + 10):
@@ -141,7 +152,9 @@ if __name__ == "__main__":
     ap.add_argument("--task", choices=["unplug", "plug"], default="unplug")
     ap.add_argument("--episodes", type=int, default=1)
     ap.add_argument("--no-gum", action="store_true")
+    ap.add_argument("--covered", action="store_true", help="the gum covers the tooth over (as for an impacted one)")
     ap.add_argument("--cube", action="store_true", help="the cone cube sized from the tooth, not the scanned tooth itself")
     a = ap.parse_args()
     sc = jaw_scene(a.teeth, jaw=a.jaw, tooth=a.tooth, teeth_mask=a.teeth_mask, jaw_mask=a.jaw_mask)
-    run(sc, a.task, a.episodes, gum=not a.no_gum, real_tooth=not a.cube)
+    run(sc, a.task, a.episodes, gum=not a.no_gum, real_tooth=not a.cube,
+        covered=True if a.covered else None)

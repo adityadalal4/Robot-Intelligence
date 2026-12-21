@@ -407,7 +407,7 @@ class Expert:
                 self.phase, self.t, self.start = "pull", 0, obj.copy()
         elif self.phase == "pull":                               # out along its axis (unplug: of the bone;
             depth = e.tip_depth() if e.task == "unplug" else e.tray_depth()   # plug: of its tray)
-            a, dist = self._go(pinch + (self.start + out * 0.08 - obj))
+            a, dist = self._go(pinch + (self.start + out * getattr(self, "pull_len", 0.08) - obj))
             if depth < -0.012 or dist < 0.002:
                 if e.task == "unplug":
                     self.phase, self.t = "release", 0

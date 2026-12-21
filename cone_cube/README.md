@@ -197,6 +197,7 @@ touched. They keep the scan's spacing: nothing is moved apart.
 ![The scanned tooth between its neighbours, at the scan's spacing](media/jaw_scene.png)
 ![Unplugging the scanned tooth from the jaw](media/aloha_unplug_jaw.gif)
 ![Plugging it back in between its neighbours](media/aloha_plug_jaw.gif)
+![A tilted tooth the gum covers over, taken out (X-ray beside)](media/aloha_unplug_jaw_covered.gif)
 
 ```bash
 python scripts/xray_jaw.py labels.npy                    # one labelled grid: 0 nothing, 1 jaw bone, 2, 3, ... teeth
@@ -207,7 +208,7 @@ python scripts/xray_jaw.py teeth.occ.npy --jaw jaw.occ.npy --teeth-mask teeth.pn
 The last form takes two runs of xray-sam3d's `scripts/infer.py` on the same X-ray: one with a mask of the
 teeth, one with a mask of the jaw. Each prediction comes scaled to its own box, so both 2D masks are needed to
 line the two grids up in the image. Depth is centred, since one X-ray has none. `--tooth N` picks the tooth,
-counted left to right; the default is the middle one. Add `--task plug` or `--no-gum` as needed. `--cube` puts
+counted left to right; the default is the middle one. Add `--task plug`, `--no-gum` or `--covered` as needed. `--cube` puts
 back the cone cube sized from the tooth.
 
 How the scene is built:
@@ -221,7 +222,20 @@ How the scene is built:
 - **Neighbours.** They stay at the scan's spacing. Where a neighbour touches the tooth anywhere along its way
   out, at a contact point, 4 mm of that neighbour is left out (about 1 mm at life size, the robot's
   precision). Each neighbour is a mesh, and it is solid as a stack of convex slices 6 mm high.
-- **Bone.** The bone top is at the jaw's crest next to the tooth.
+- **Bone.** The bone top is at the jaw's crest next to the tooth. It is drawn as one solid, rounded ridge
+  along the teeth (edges rounded to 12 mm), cut to the jaw bone's shape where the scan gives one, so it cannot
+  be seen into. The bone the drill cuts is the same ridge in 7 mm cells, which are not drawn.
+- **X-ray.** The drilling goes by the X-ray, as a dentist works from a radiograph. `env.xray_view()` gives the
+  view from the cheek side as it is now: bone left (drilled holes show dark), teeth denser, the bur bright.
+  The GIFs show it beside the camera's view.
+- **Gum.** One continuous layer, 4 mm thick, runs over the top of the ridge and down its sides the whole
+  length of the row. It meets each tooth at its neck; it does not lie on top of the bone like a slab.
+- **A tooth that is not straight.** A tooth that leans into its neighbour, or more than 20 degrees, is
+  impacted (`env.impacted`). Its way out (`env.path_deg`) is the angle closest to its own axis at which it
+  clears its neighbours, searched up to 60 degrees off. The right hand is tilted no more than 10 degrees, as
+  a hand tilted further swings its fingers into the neighbour. An impacted tooth is covered over by the gum
+  (`covered=True` or `--covered` does the same for any tooth). The gum bulges up over the crown, is cut open
+  with the flap, and goes once the flap is lifted.
 - **Drill.** It has a long surgical bur: 12.5 cm here, about 3 cm at life size. That keeps the hand holding
   it clear of the neighbouring crowns.
 - **Septum.** The thin strip of bone between the roots and a neighbour (under 6 mm) is not drilled. The drill
@@ -244,7 +258,13 @@ jaw bone. The roots reach 6.4 cm at scene scale.
 - Plug counts as done when the tooth is within the 6 mm success limit on its way into the socket, so every
   run ends with a 5.7 mm position error.
 
-These results are from one synthetic jaw, not a real scan.
+- A tooth leaning 17 degrees and covered by the gum (`--covered`) comes out in 1698 steps, with no tooth
+  touched.
+- Teeth leaning 30 to 40 degrees into a close neighbour are recognised as impacted and covered by the gum,
+  but the expert does not yet get them out. In the narrow bone between the roots, the long bur strays about
+  1 cm from its planned line and touches a root.
+
+These results are from synthetic jaws, not a real scan.
 
 ## Force-controlled version (`ConeCube-v0`)
 

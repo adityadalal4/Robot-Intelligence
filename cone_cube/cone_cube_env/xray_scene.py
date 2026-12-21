@@ -33,7 +33,14 @@ The teeth beside it keep the scan's spacing. Where a neighbour touches the tooth
 along its way out, CONTACT_GAP (4 mm, ~1 mm at life size: the robot's precision) of the neighbour is left out
 (`env.shaved` voxels). The bone top is at the jaw's crest by the tooth; the bone is the jaw (and the teeth's
 sockets, filled: the env drills the tooth's own), within the usual block, less the neighbouring teeth.
-Without a jaw: the block, its top at the tooth's neck. The drill has a long surgical bur (12.5 cm here, ~3 cm
+Without a jaw: the block, its top at the tooth's neck. Either way the bone is a ridge with rounded edges
+(RIDGE_R, `ridge_sdf`), drawn as one solid surface (`ridge_vis`) that cannot be seen into; its cells, which the
+drill cuts, are not drawn. The drilling goes by the X-ray, as a dentist's does: `env.xray_view()` is the
+radiograph from the cheek side as it is now (bone left, drilled holes dark, teeth, the bur). The gum is one
+continuous layer (GUM_SKIN) over the ridge's top and down its sides along the whole row, meeting each tooth at
+its neck. A tooth that leans into its neighbour, or more than IMPACT_DEG, is impacted (`env.impacted`): it
+comes out at the angle nearest its axis that clears its neighbours (`env.path_deg`), and the gum covers it over
+(or any tooth, with `covered=True`), bulging over its crown, until the flap is cut and lifted. The drill has a long surgical bur (12.5 cm here, ~3 cm
 at life size), so the hand holding it stays clear of the crowns. Bone within SEPTUM (6 mm) of a neighbour
 is not drilled: it cracks away when the tooth, drilled free, is gripped. For plug the tray is deep enough
 for the roots.
@@ -48,11 +55,12 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
+import mujoco
 import numpy as np
 
 from scipy.spatial import cKDTree
 
-from .aloha_env import ACUTE_SINK, AlohaPlugEnv, _axis_quat, _fmt, _quat_mul, bone_cells
+from .aloha_env import ACUTE_SINK, BONE_H, BONE_WIDTH, GUM_CELL, AlohaPlugEnv, _axis_quat, _fmt, _quat_mul, bone_cells
 from .geometry import Geometry
 from .xray import geometry_from_measurements, load_tooth_3d, measure_tooth_3d, split_teeth
 
@@ -60,6 +68,11 @@ PLUG_ROOM = 0.003     # m: plug, the scanned tooth: room round its roots in the 
 SEPTUM = 0.006        # m: bone this close to a neighbouring tooth is a thin septum: it breaks away, it is not drilled
 CONTACT_GAP = 0.004   # m: where a neighbour touches the cube or its cones (contact points), it is cleared by this much (~1 mm at life size: the robot's precision)
 SLAB = 0.006         # m: height of the convex pieces a neighbouring tooth is made of, for contact
+GRIP_LEAN = 10        # deg: the most the right hand is tilted along a leaning tooth
+IMPACT_DEG = 20       # a tooth leaning more than this (or into its neighbour) is impacted: the gum covers it over
+RIDGE_R = 0.012       # m: rounding of the jaw's ridge
+GUM_SKIN = 0.004      # m: the gum's thickness on the ridge (drawn)
+GUM_DOWN = 0.03       # m: how far down the ridge's sides the gum reaches
 ROW_REACH = 0.10       # m: the bone (and the teeth kept) go at most this far along the bone from the cube
 
 
@@ -174,8 +187,8 @@ class XrayJawEnv(AlohaPlugEnv):
     `real_tooth=False` the cone cube) is the object, at its tilt in the scan. Observation: AlohaPlugEnv's
     without the second cube (30)."""
 
-    def __init__(self, scene: JawScene, task: str = "unplug", real_tooth: bool = True, **kw):
-        self.scene, self.real_tooth = scene, real_tooth
+    def __init__(self, scene: JawScene, task: str = "unplug", real_tooth: bool = True, covered=None, **kw):
+        self.scene, self.real_tooth, self._cover = scene, real_tooth, covered
         kw.pop("second_cube", None)
         super().__init__(task=task, geometry=scene.geometry, second_cube=False, **kw)
         m = self.model
@@ -189,6 +202,8 @@ class XrayJawEnv(AlohaPlugEnv):
             solid = set(i for i in range(m.ngeom) if m.geom_contype[i] or m.geom_conaffinity[i])
             self._cube_geoms = [i for i in self._cube_geoms if i in solid]   # not its drawn surface
             self.max_steps = 3500 if self.gum else 3000
+            m.geom_rgba[self._bone, 3] = 0.0                        # the cells are not seen: the bone's surface is
+            self._bone_rgba0[:, 3] = 0.0
         elif scene.geometry.cone_length > 0.036:
             self.max_steps = 3000 if self.gum else 2500
         self._home = self._settle_home()
@@ -228,12 +243,30 @@ class XrayJawEnv(AlohaPlugEnv):
                 face[0] += float(np.clip(h - np.percentile(near[:, 0], 2), -h, 0.01))
         self._tf = lambda P, frame: tf(P, frame, face)             # noqa: E731
         self.voxel_m = k
-        self.seat_local = face + h * self.out_local
+        self.seat_local = face + h * self.out_local                # (out_local is still its own axis here)
+        # The way out: along its own axis if that clears its neighbours; a tooth that leans into one (impacted)
+        # comes out on the nearest path, turned toward upright, that clears it (more bone has to go for that).
+        theta_out = theta
+        if self.real_tooth:
+            T = tf(np.argwhere(sc.teeth[sc.target]).astype(float), sc.teeth_frame, face)
+            N = [tf(np.argwhere(t).astype(float), sc.teeth_frame, face) for j, t in enumerate(sc.teeth) if j != sc.target]
+            if N:
+                tree = cKDTree(np.vstack(N))
+                for th in np.arange(theta, theta - np.deg2rad(60), -np.deg2rad(2)):
+                    d = np.array([-np.cos(th), np.sin(th), 0.0])
+                    if not any((tree.query(T + kk * d)[0] < 0.6 * k).any() for kk in np.arange(k, 0.12, k)):
+                        theta_out = th
+                        break
+        self.path_deg = float(np.degrees(theta_out))
+        self.impacted = bool(theta - theta_out > np.deg2rad(1) or theta > np.deg2rad(IMPACT_DEG))
+        self.out_local = np.array([-np.cos(theta_out), np.sin(theta_out), 0.0])
         self.straight_local = None
         self.seat_pos = self.st.to_world(self.seat_local)
         self.seat_quat = _quat_mul(self.st.quat, _axis_quat([0, 0, 1], self.acute))
         self.out_dir = self.st.R @ self.out_local
-        self.grip_tilt = np.pi / 2 - theta                         # the right hand comes down the tooth's axis
+        # the right hand comes down its way out, but turned no more than GRIP_LEAN: a hand tilted further
+        # swings its fingers' upper parts into the neighbour the tooth leans to
+        self.grip_tilt = np.pi / 2 - float(np.clip(theta_out, -np.deg2rad(GRIP_LEAN), np.deg2rad(GRIP_LEAN)))
         if self.real_tooth:
             self._object_points()
 
@@ -325,8 +358,11 @@ class XrayJawEnv(AlohaPlugEnv):
         pieces += [(f"cone{n}_0", S) for n, S in enumerate(self._slabs(L[L[:, 0] > h]))]
         geoms = ['<geom name="tooth_vis" type="mesh" mesh="tooth_vis" contype="0" conaffinity="0" group="1" '
                  'rgba="0.97 0.95 0.88 1"/>']
+        self._own_hulls = []
         for name, S in pieces:
-            S = S[ConvexHull(S).vertices]
+            hull = ConvexHull(S)
+            self._own_hulls.append((hull.equations[:, :3], -hull.equations[:, 3]))
+            S = S[hull.vertices]
             assets += f'\n        <mesh name="tooth_{name}" vertex="{_fmt(S)}"/>'
             geoms.append(f'<geom name="{name}" type="mesh" mesh="tooth_{name}" group="3" rgba="0.95 0.75 0.2 0"/>')
         m = self.g.density * len(L) * v ** 3
@@ -353,6 +389,7 @@ class XrayJawEnv(AlohaPlugEnv):
         sc, h = self.scene, self.g.cube_half
         c, s_ = np.cos(self.acute), np.sin(self.acute)
         Rz = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+        d_obj = Rz.T @ self.out_local                               # its way out, in its own frame
         nb, self.shaved = [], 0
         for j, t in enumerate(sc.teeth):
             if j == sc.target:
@@ -365,7 +402,7 @@ class XrayJawEnv(AlohaPlugEnv):
                 inside[:] = False
                 T = cKDTree(self._tooth_obj)
                 for kk in np.arange(0.0, 0.12, self.voxel_m):
-                    inside |= T.query(L + [kk, 0, 0])[0] < self.voxel_m + m
+                    inside |= T.query(L - kk * d_obj)[0] < self.voxel_m + m
             else:
                 Q, rad = self._cone_points()                        # and clear of the cones
                 d, i = cKDTree(Q).query(L)
@@ -375,6 +412,11 @@ class XrayJawEnv(AlohaPlugEnv):
             if len(P) and np.abs(P[:, 1] - self.seat_local[1]).min() <= ROW_REACH:
                 nb.append((j, P, 0.0))
         self._nb = nb
+        # the jaw's ridge: a rounded block along the teeth (the bone and the gum on it follow it)
+        ys = [self.g.socket_y[0], self.g.socket_y[1]] + [y for _, P, _ in nb for y in (P[:, 1].min(), P[:, 1].max())]
+        y0 = max(min(ys) - 0.01, self.seat_local[1] - ROW_REACH)
+        y1 = min(max(ys) + 0.01, self.seat_local[1] + ROW_REACH)
+        self._ridge = (np.array([h + BONE_H / 2, (y0 + y1) / 2, h]), np.array([BONE_H / 2, (y1 - y0) / 2, BONE_WIDTH / 2]))
 
     def _bone_grid(self):
         self._place_model()
@@ -383,7 +425,7 @@ class XrayJawEnv(AlohaPlugEnv):
         y0 = max(min(ys) - 0.01, self.seat_local[1] - ROW_REACH)
         y1 = min(max(ys) + 0.01, self.seat_local[1] + ROW_REACH)
         cells, half = bone_cells(self.g, y_range=(y0, y1))
-        keep = np.ones(len(cells), bool)
+        keep = self.ridge_sdf(cells) <= 0                           # rounded, as a jaw's ridge
         if sc.jaw is not None:
             # bone where the jaw is, or any tooth was (their sockets: the cube's pocket is drilled at start-up)
             pts = [self._tf(np.argwhere(sc.jaw).astype(float), sc.jaw_frame)]
@@ -445,6 +487,10 @@ class XrayJawEnv(AlohaPlugEnv):
         if getattr(self, "real_tooth", False):
             a2, self._obj_parts = self._tooth_xml()
             assets += a2
+            W, F = self._bone_mesh()                                 # the bone, seen solid and rounded
+            assets += f'\n        <mesh name="ridge_vis" vertex="{_fmt(W)}" face="{" ".join(map(str, F.ravel()))}"/>'
+            bodies += ('\n        <geom name="ridge_vis" type="mesh" mesh="ridge_vis" contype="0" conaffinity="0" '
+                       'group="1" rgba="0.93 0.89 0.8 1"/>')
         self._xml_parts = (assets, bodies)
         return self._xml_parts
 
@@ -484,15 +530,208 @@ class XrayJawEnv(AlohaPlugEnv):
             m.geom_rgba[left, 3] = 0.0
             self.septum_broken = len(left)
         out[4]["septum_broken"] = getattr(self, "septum_broken", 0)
+        if self._bump_geoms is not None and self.flap_free:
+            self.model.geom_rgba[self._bump_geoms, 3] = 0.0      # the gum over the crown is reflected with the flap
         return out
 
     def reset(self, *, seed=None, options=None):
         self.septum_broken = 0
+        bump = getattr(self, "_bump", [])
+        self._bump_geoms = np.array([self.model.geom(f"gum_sheet{k}").id for k in bump], int) if bump else None
+        if self._bump_geoms is not None:
+            self.model.geom_rgba[self._bump_geoms, 3] = 1.0
         return super().reset(seed=seed, options=options)
+
+    # ------------------------------------------------------------ the jaw's ridge, its bone and its gum
+    def ridge_sdf(self, P) -> np.ndarray:
+        """Signed distance (station frame, m) to the jaw's ridge: a block with RIDGE_R rounded edges."""
+        self._place_model()
+        c, b = self._ridge
+        q = np.abs(np.atleast_2d(P) - c) - (b - RIDGE_R)
+        return np.linalg.norm(np.maximum(q, 0), axis=1) + np.minimum(q.max(1), 0) - RIDGE_R
+
+    def _bone_mesh(self):
+        """The bone as it is seen: its rounded, solid surface (the cells the drill takes are not seen; the X-ray
+        view, `xray_view`, shows what has been drilled)."""
+        from scipy import ndimage
+        from skimage import measure
+        sc, h, v = self.scene, self.g.cube_half, 0.0025
+        c, b = self._ridge
+        lo, hi = c - b - v, c + b + v
+        axes = [np.arange(lo[i], hi[i] + v, v) for i in range(3)]
+        G = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+        occ = self.ridge_sdf(G) <= 0
+        if sc.jaw is not None:
+            pts = [self._tf(np.argwhere(sc.jaw).astype(float), sc.jaw_frame)]
+            pts += [self._tf(np.argwhere(t).astype(float), sc.teeth_frame) for t in sc.teeth]
+            occ &= cKDTree(np.vstack(pts)).query(G)[0] <= self.voxel_m
+        for _, P, _ in self._nb:
+            occ &= cKDTree(P).query(G)[0] > 0.6 * self.voxel_m
+        if self.real_tooth:                                         # its socket
+            room = PLUG_ROOM if self.task == "plug" else 0.0
+            occ &= cKDTree(self._tooth_st).query(G)[0] > 0.6 * self.voxel_m + room
+        vol = ndimage.gaussian_filter(np.pad(occ.reshape([len(a) for a in axes]), 1).astype(np.float32), 1.0)
+        V, F, _, _ = measure.marching_cubes(vol, 0.5, step_size=1)
+        W = np.array([self.st.to_world(lo + (p - 1) * v) for p in V])
+        if np.linalg.det(self.st.R) * 1.0 > 0:                      # faces out (marching cubes winds them in)
+            F = F[:, ::-1]
+        return W, F
+
+    def _band(self):
+        YL, YR, Y0, Y1 = super()._band()
+        if not getattr(self, "real_tooth", False):
+            return YL, YR, Y0, Y1
+        self._place_model()
+        c, b = self._ridge                                          # the gum runs the ridge's whole length
+        return c[1] - b[1], c[1] + b[1], Y0, Y1
+
+    def _covered(self) -> bool:
+        """Is the tooth covered over by the gum (impacted, and in its socket)?"""
+        cover = self.impacted if self._cover is None else self._cover
+        return bool(getattr(self, "real_tooth", False) and cover and self.task == "unplug")
+
+    def _gum_cells(self) -> np.ndarray:
+        """The gum's cells: one continuous layer (two cells thick) on the ridge, along all of it, down its
+        sides GUM_DOWN; cells where a tooth stands are taken out at reset, so it meets each tooth at its neck.
+        An impacted tooth is covered over: the layer goes over its crown too."""
+        if not getattr(self, "real_tooth", False):
+            return super()._gum_cells()
+        self._place_model()
+        h, c_ = self.g.cube_half, GUM_CELL
+        c, b = self._ridge
+        lo, hi = c - b - 2 * c_, c + b + 2 * c_
+        axes = [lo[i] + c_ / 2 + c_ * np.arange(int(np.ceil((hi[i] - lo[i]) / c_))) for i in range(3)]
+        G = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+        sd = self.ridge_sdf(G)
+        keep = (sd > 0) & (sd <= 2 * c_) & (G[:, 0] <= h + GUM_DOWN)
+        if self._covered():
+            crown = self._tooth_st[self._tooth_st[:, 0] <= h + c_]
+            d = cKDTree(crown).query(G)[0]
+            keep |= (sd > 0) & (d > self.voxel_m / 2) & (d <= self.voxel_m / 2 + 2 * c_)
+        pts = G[keep]
+        self._gum_mine_mask = np.ones(len(pts), bool)
+        self._gum_local = pts
+        return pts
+
+    def _gum_sheet(self):
+        """The gum as it is drawn, in convex pieces: a GUM_SKIN skin on the ridge (strips along it, segments
+        round its rounded top and down its sides), open round each tooth's neck; over a covered (impacted) tooth
+        it bulges up over the crown. Pieces over [Y0, Y1] are the flap."""
+        if not getattr(self, "real_tooth", False):
+            return super()._gum_sheet()
+        if hasattr(self, "_sheet_pieces"):
+            return self._sheet_pieces
+        from scipy.spatial import ConvexHull
+        self._place_model()
+        h, r, t = self.g.cube_half, RIDGE_R, GUM_SKIN
+        c, b = self._ridge
+        top, zc, w = c[0] - b[0], c[2], b[2]
+        # the profile across the ridge (x down, z across): down one side, round the top, down the other
+        prof = [(top + r + GUM_DOWN - r, zc - w), (top + r, zc - w)]
+        prof += [(top + r - r * np.sin(a), zc - w + r - r * np.cos(a)) for a in np.linspace(0, np.pi / 2, 6)[1:]]
+        prof += [(top, zc), ]
+        prof += [(top + r - r * np.sin(a), zc + w - r + r * np.cos(a)) for a in np.linspace(np.pi / 2, 0, 6)[:-1]]
+        prof += [(top + r, zc + w), (top + GUM_DOWN, zc + w)]
+        prof = np.array(prof)
+        nrm = []
+        for i in range(len(prof)):
+            tg = prof[min(i + 1, len(prof) - 1)] - prof[max(i - 1, 0)]
+            n = np.array([-tg[1], tg[0]])                           # outward (up/out) for this walk
+            n = n / np.linalg.norm(n)
+            nrm.append(n if n[0] <= 1e-9 or abs(prof[i][1] - zc) >= w - 1e-6 and (n[1] * (prof[i][1] - zc)) > 0 else -n)
+        nrm = np.array(nrm)
+        outer = prof + t * nrm
+        _, _, Y0, Y1 = self._band()
+        holes = [(P, 0.8 * self.voxel_m) for _, P, _ in self._nb]  # the gum meets a neighbour at its neck
+        if self.real_tooth and not self._covered():                 # and leaves the tooth room to come out
+            holes.append((self._tooth_st, 1.5 * self.voxel_m + t))
+        trees = [(cKDTree(P), d) for P, d in holes]
+        ys = np.arange(c[1] - b[1] + r, c[1] + b[1] - r, 0.005)
+        lift, cy = 0.0, (np.inf, -np.inf)
+        if self._covered():                                         # it bulges up over the impacted crown
+            T = self._tooth_st
+            lift = max(0.0, top - T[:, 0].min() + self.voxel_m / 2 + 0.001)
+            up = T[T[:, 0] <= top + 0.002]
+            if len(up):
+                cy = (up[:, 1].min() - 0.004, up[:, 1].max() + 0.004)
+        pieces, bump = [], []
+        for ya, yb in zip(ys[:-1], ys[1:]):
+            P_, O_, over = prof, outer, False
+            if lift and yb > cy[0] and ya < cy[1]:
+                P_, O_, over = prof.copy(), outer.copy(), True
+                P_[1:-1, 0] -= lift
+                O_[1:-1, 0] -= lift
+            for i in range(len(prof) - 1):
+                q = [P_[i], P_[i + 1], O_[i + 1], O_[i]]
+                V = np.array([[x, y, z] for x, z in q for y in (ya, yb)])
+                cen = V.mean(0)
+                if any(tr.query(V)[0].min() < d for tr, d in trees):
+                    continue                                        # a tooth stands here: the gum meets its neck
+                hull = ConvexHull(V)
+                if over:            # drawn only: it is cut open with the flap (and taken away when that comes free)
+                    bump.append(sum(not f for _, _, f, _ in pieces))
+                pieces.append((hull.equations[:, :3], -hull.equations[:, 3], bool(Y0 <= cen[1] <= Y1) and not over, 0.0))
+        self._sheet_pieces, self._sheet_solids, self._bump = pieces, [], bump
+        return pieces
+
+    # ------------------------------------------------------------ the X-ray: the reference for drilling
+    def xray_view(self, size: int = 480) -> np.ndarray:
+        """What an X-ray from the cheek side would show now (RGB, size x size): the bone left (drilled holes
+        show as dark), the teeth (denser), the drill's bur (metal). The bone is solid to the eye; this is what
+        the drilling is guided by, as a dentist goes by the radiograph."""
+        import cv2
+        span = 0.2
+        cx, cz = self.seat_pos[0], self.st.height - 0.03
+        px = span / size
+        acc = np.zeros((size, size), np.float32)
+
+        def splat(xyz, half, mu):                                   # boxes (world centres, half sizes)
+            x0 = np.rint((xyz[:, 0] - half[:, 0] - cx) / px + size / 2).astype(int)
+            x1 = np.rint((xyz[:, 0] + half[:, 0] - cx) / px + size / 2).astype(int)
+            z0 = np.rint((cz - xyz[:, 2] - half[:, 2]) / px + size / 2).astype(int)
+            z1 = np.rint((cz - xyz[:, 2] + half[:, 2]) / px + size / 2).astype(int)
+            for a0, a1, b0, b1, th in zip(x0, x1, z0, z1, 2 * half[:, 1] * mu):
+                acc[max(b0, 0):max(min(b1, size), 0), max(a0, 0):max(min(a1, size), 0)] += th
+        m, d = self.model, self.data
+        alive = self._bone[m.geom_conaffinity[self._bone] > 0]
+        R = np.abs(self.st.R)
+        splat(d.geom_xpos[alive], np.tile(R @ m.geom_size[alive[0]], (len(alive), 1)) if len(alive) else np.zeros((0, 3)), 14.0)
+        hv = np.full(3, self.voxel_m / 2)
+        for _, P, _ in self._nb:
+            W = P @ self.st.R.T + self.st.pos
+            splat(W, np.tile(hv, (len(W), 1)), 60.0)
+        if self.real_tooth:
+            Rq = np.zeros(9)
+            mujoco.mju_quat2Mat(Rq, self.obj_quat)
+            W = self.obj_pos + self._tooth_obj @ Rq.reshape(3, 3).T
+            splat(W, np.tile(hv, (len(W), 1)), 60.0)
+        if self._has_drill:                                          # the bur: metal
+            tip = self.drill_tip()
+            k = m.geom("bit").id
+            axis = d.geom_xmat[k].reshape(3, 3)[:, 2]
+            P = tip - np.outer(np.linspace(0, self.bit_len, 60), axis * np.sign(axis @ (tip - d.geom_xpos[k])))
+            splat(P, np.tile([0.0025, 0.0025, 0.0025], (len(P), 1)), 400.0)
+        img = 1.0 - np.exp(-0.8 * acc)
+        img = cv2.GaussianBlur(img, (0, 0), 2.5)
+        out = (np.stack([img * 225 + 20, img * 232 + 18, img * 240 + 15], -1)).clip(0, 255).astype(np.uint8)
+        cv2.putText(out, "X-ray (cheek side): the drilling goes by this", (10, size - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (200, 210, 220), 1, cv2.LINE_AA)
+        return out
 
     def teeth_hulls(self):
         """The neighbouring teeth as convex pieces (A x <= b, world frame, unit normals), for scripted experts."""
         return list(self._hulls)
+
+    def own_gap(self, pts) -> np.ndarray:
+        """Each world point's distance (a lower bound) to the scanned tooth itself, where it is now (inf for the
+        cone cube)."""
+        pts = np.atleast_2d(pts)
+        if not self.real_tooth:
+            return np.full(len(pts), np.inf)
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, self.obj_quat)
+        local = (pts - self.obj_pos) @ R.reshape(3, 3)              # its solid pieces, as they collide
+        return np.min([(local @ A.T - b).max(1) for A, b in self._own_hulls], axis=0)
 
     def tooth_gap(self, pts) -> np.ndarray:
         """Each world point's distance (a lower bound) to the nearest neighbouring tooth; <= 0 inside one."""
