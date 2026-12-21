@@ -68,6 +68,7 @@ PLUG_ROOM = 0.003     # m: plug, the scanned tooth: room round its roots in the 
 SEPTUM = 0.006        # m: bone this close to a neighbouring tooth is a thin septum: it breaks away, it is not drilled
 CONTACT_GAP = 0.004   # m: where a neighbour touches the cube or its cones (contact points), it is cleared by this much (~1 mm at life size: the robot's precision)
 SLAB = 0.006         # m: height of the convex pieces a neighbouring tooth is made of, for contact
+AXIS_DRIFT = 12       # deg: the crown's own axis is trusted this far from the whole tooth's
 GRIP_LEAN = 10        # deg: the most the right hand is tilted along a leaning tooth
 IMPACT_DEG = 20       # a tooth leaning more than this (or into its neighbour) is impacted: the gum covers it over
 RIDGE_R = 0.012       # m: rounding of the jaw's ridge
@@ -178,6 +179,10 @@ def _tooth_axis(vox, meas):
             break
         ax = top - band.mean(0)
         a, neck = ax / np.linalg.norm(ax), band.mean(0)
+    a0 = np.asarray(meas["_axis"], float)
+    if np.degrees(np.arccos(np.clip(a @ a0 / np.linalg.norm(a0), -1, 1))) > AXIS_DRIFT:
+        # a real crown (cusps, a worn or tipped top) can pull the crown's own axis away: the whole tooth's then
+        a, neck = a0 / np.linalg.norm(a0), np.asarray(meas["_neck_point"], float)
     return a, neck
 
 

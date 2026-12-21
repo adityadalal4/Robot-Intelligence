@@ -121,6 +121,30 @@ def main():
     ok &= check(f"   a tooth leaning {env_i.lean_deg:.0f} deg into its neighbour is impacted, its way out at "
                 f"{env_i.path_deg:.0f} deg, covered over by the gum", env_i.impacted and env_i._covered()
                 and env_i.path_deg < env_i.lean_deg and len(env_i._bump))
+    # a jaw from one real X-ray: the bundled grid lifted from DENTEX train_588 (lower left molars 6, 7, 8)
+    real = Path(__file__).resolve().parents[1] / "data" / "dentex_train_588_q3.npy"
+    env_r = XrayJawEnv(jaw_scene(real), task="unplug")
+    env_r8 = XrayJawEnv(jaw_scene(real, tooth=2), task="unplug")
+    ok &= check(f"   real X-ray: second molar {env_r.n_roots_found} roots, lean {env_r.lean_deg:.0f} deg; wisdom tooth "
+                f"lean {env_r8.lean_deg:.0f} deg, impacted, out at {env_r8.path_deg:.0f} deg",
+                env_r.n_roots_found == 2 and not env_r.impacted and env_r8.impacted and env_r8.path_deg < 15)
+    # the lifting itself, on a drawn X-ray: three bright teeth (rough outlines) in grey bone
+    import cv2
+    from cone_cube_env.xray import jaw_from_xray
+    img = np.full((300, 420), 40, np.uint8)
+    img[120:] = 110                                          # the jaw below the crest
+    polys = []
+    for cx in (90, 210, 330):
+        cv2.rectangle(img, (cx - 45, 60), (cx + 45, 150), 220, -1)                    # crown
+        for dx in (-25, 25):
+            cv2.rectangle(img, (cx + dx - 12, 150), (cx + dx + 12, 260), 200, -1)       # two roots
+        polys.append(np.array([[cx - 55, 50], [cx + 55, 50], [cx + 50, 270], [cx - 50, 270]], float))
+    g = jaw_from_xray(img, polys)
+    x_mid = np.argwhere(g == 3)[:, 0].mean()
+    low = np.argwhere(g == 3)
+    low = low[low[:, 2] < low[:, 2].min() + 0.3 * np.ptp(low[:, 2])]          # the roots' lower part
+    ok &= check(f"jaw_from_xray: {g.max() - 1} teeth, bone, the middle tooth's two roots apart",
+                g.max() == 4 and (g == 1).sum() > 0 and (np.abs(low[:, 0] - x_mid) > 1).all())
     if "--run" in sys.argv:                                    # slow: the scripted expert takes it out
         from xray_jaw import JawExpert
         ex, info = JawExpert(env), {}

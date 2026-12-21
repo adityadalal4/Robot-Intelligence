@@ -194,10 +194,40 @@ X-ray, GPU or SAM.
 cube is made. The jaw bone round it is the bone the drill cuts. The teeth beside it are fixed and must not be
 touched. They keep the scan's spacing: nothing is moved apart.
 
-![The scanned tooth between its neighbours, at the scan's spacing](media/jaw_scene.png)
-![Unplugging the scanned tooth from the jaw](media/aloha_unplug_jaw.gif)
+### From a real X-ray
+
+The scene below comes from a real panoramic X-ray: DENTEX `train_588`, lower left jaw. The first and
+second molars stand upright and the wisdom tooth behind them is impacted, lying on its side.
+`scripts/real_xray_jaw.py` takes the teeth's outlines from the dataset and refines each one in the X-ray
+itself, so a molar's two roots come apart where the X-ray shows bone between them. It takes the bone from
+the X-ray too: the bright jaw below the crest, the line through the teeth's necks. It then lifts all of
+this to 3D: each row of each tooth, and each root on its own, is taken as round across, since one X-ray has
+no depth. The grid is in `data/dentex_train_588_q3.npy`.
+
+<p align="center">
+  <img src="media/real_xray_jaw.png" alt="The real panoramic X-ray: lower left molars 6 and 7 and the impacted wisdom tooth, each outlined as found in the X-ray, beside the 3D grid seen from the cheek side" width="720"><br>
+  <em>Left: the real X-ray, each tooth as found in it. Right: the 3D model lifted from it, seen from the cheek side (bone grey, teeth white).</em>
+</p>
+
+![The second molar from the real X-ray between its neighbours, with the X-ray view beside it](media/jaw_scene.png)
+![Unplugging the second molar](media/aloha_unplug_jaw.gif)
 ![Plugging it back in between its neighbours](media/aloha_plug_jaw.gif)
-![A tilted tooth the gum covers over, taken out (X-ray beside)](media/aloha_unplug_jaw_covered.gif)
+![Taking out the impacted wisdom tooth under the gum](media/aloha_unplug_jaw_impacted.gif)
+
+```bash
+# DENTEX: download dentex-quadrant-enumeration.tar.gz, as in github.com/awerdich/dentexmodel
+python scripts/real_xray_jaw.py --dentex quadrant_enumeration --image train_588.png --quadrant 3 \
+    --teeth 6 7 8 --out real.npy
+python scripts/real_xray_jaw.py --image my_xray.png --masks t1.png t2.png t3.png --out real.npy   # any X-ray
+python scripts/xray_jaw.py real.npy                      # the second molar
+python scripts/xray_jaw.py real.npy --task plug
+python scripts/xray_jaw.py real.npy --tooth 2            # the impacted wisdom tooth
+```
+
+DENTEX (Hamamci et al., MICCAI 2023) is licensed CC BY-NC-SA 4.0. So are the X-ray crop in
+`media/real_xray_jaw.png` and the grid made from it.
+
+### From an X-ray 3D model
 
 ```bash
 python scripts/xray_jaw.py labels.npy                    # one labelled grid: 0 nothing, 1 jaw bone, 2, 3, ... teeth
@@ -250,21 +280,21 @@ Touching a neighbour with the robot, a tool or the tooth fails the episode (`inf
 gum flap brushing it does not. The drill bit touching a neighbour counts as breaking it (`info["cube_broken"]`).
 The hand holding the drill feels a neighbour as it feels the tooth.
 
-**Results.** These come from a synthetic jaw: three two-rooted molars with roots bent 30 degrees, in a block of
-jaw bone. The roots reach 6.4 cm at scene scale.
-- Unplug with gum succeeds 2/2 in 1361 steps: no tooth touched, nothing broken, 319 bone cells drilled.
-- Plug with gum succeeds 5/5, from different tray positions, in about 577 steps, with no tooth touched.
-- Without gum, both succeed too, and so does the cone-cube version (`tests/test_xray.py --run`).
-- Plug counts as done when the tooth is within the 6 mm success limit on its way into the socket, so every
-  run ends with a 5.7 mm position error.
+**Results on the real X-ray** (DENTEX `train_588`, lower left, with gum):
+- Second molar (2 roots, leaning 13 degrees), unplug: success in 1013 steps. No tooth was touched and
+  209 bone cells were drilled.
+- The same molar, plug: success in 619 steps.
+- Impacted wisdom tooth (leaning 58 degrees, covered by the gum), unplug: success in 898 steps. It comes out
+  2 degrees from vertical, the way that clears the second molar, and no tooth was touched.
 
-- A tooth leaning 17 degrees and covered by the gum (`--covered`) comes out in 1698 steps, with no tooth
-  touched.
-- Teeth leaning 30 to 40 degrees into a close neighbour are recognised as impacted and covered by the gum,
-  but the expert does not yet get them out. In the narrow bone between the roots, the long bur strays about
-  1 cm from its planned line and touches a root.
-
-These results are from synthetic jaws, not a real scan.
+**Results on synthetic jaws** (three two-rooted molars, roots bent 30 degrees):
+- Unplug with gum succeeds in 1414 steps; plug with gum succeeds in 628 steps (5/5 over tray positions
+  before). Without gum, and the cone-cube version, both succeed too (`tests/test_xray.py --run`).
+- A tooth leaning 17 degrees and covered by the gum (`--covered`) comes out in 1698 steps.
+- Teeth leaning 30 to 40 degrees with a neighbour very close are recognised as impacted, but the expert
+  does not yet get them out. In the narrow bone between the roots, the long bur strays about 1 cm from its
+  planned line and touches a root.
+- Plug counts as done when the tooth is within the 6 mm success limit on its way into the socket.
 
 ## Force-controlled version (`ConeCube-v0`)
 
@@ -335,6 +365,8 @@ accurate. The socket is four walls (back, two sides, top) on the table, open tow
 | `scripts/xray_to_model.py` | X-ray to mask, measurements, 3D mesh and robot scene; `--run` runs the expert on it |
 | `scripts/make_test_xray.py` | Draws a synthetic periapical X-ray of a two-rooted molar |
 | `cone_cube_env/xray_scene.py` | `XrayJawEnv`: the scanned tooth itself in its jaw, the neighbouring teeth beside it, from an X-ray 3D model |
+| `scripts/real_xray_jaw.py` | A jaw from one real X-ray (DENTEX outlines or your masks): teeth and bone lifted to a labelled 3D grid |
+| `data/dentex_train_588_q3.npy` | That grid for DENTEX `train_588`, lower left molars 6, 7, 8 (CC BY-NC-SA 4.0) |
 | `scripts/xray_jaw.py` | Runs the expert on a jaw scene (drilling kept clear of the teeth); saves `aloha_<task>_jaw.gif` |
 | `tests/test_xray.py` | Checks of the X-ray path on synthetic teeth and a synthetic jaw |
 | `scripts/scripted_plug.py` | Scripted ALOHA expert for plug and unplug; saves `aloha_<task>.gif` |

@@ -24,6 +24,9 @@ measures it in 3D (roots counted and measured round), then step 3 as above:
     from cone_cube_env.xray import tooth_from_3d
     model = tooth_from_3d("tooth.occ.npy", tooth=1)       # the middle of three teeth, left to right
 
+A whole jaw from one real X-ray: `jaw_from_xray(image, teeth_masks)` lifts a few teeth (outlines refined in the
+X-ray) and the X-ray's own bone to a labelled 3D grid for `xray_scene.jaw_scene` (`scripts/real_xray_jaw.py`).
+
 From one X-ray alone (2D) depth is assumed: roots are taken as round in cross-section. Either way the model
 keeps the task's four cones, all bent the same way, and the roots' mean length, widths and bend.
 """
@@ -388,8 +391,10 @@ def measure_tooth_3d(vox: np.ndarray, up=(0.0, 0.0, 1.0)) -> dict:
         idx = np.argwhere(s).astype(float)
         H = s.shape[2]
         e1, e2, a3 = _frame(a)
-        top = idx[idx[:, 2] < 0.25 * H].mean(0)
-        bot = idx[idx[:, 2] > 0.9 * H].mean(0)
+        sel_t, sel_b = idx[:, 2] < 0.25 * H, idx[:, 2] > 0.9 * H
+        if not sel_t.any() or not sel_b.any():            # a short, wide tooth: its own top and bottom tenths
+            sel_t, sel_b = idx[:, 2] <= np.quantile(idx[:, 2], 0.25), idx[:, 2] >= np.quantile(idx[:, 2], 0.9)
+        top, bot = idx[sel_t].mean(0), idx[sel_b].mean(0)
         d = bot - top
         dir_world = d[0] * e1 + d[1] * e2 - d[2] * a3
         a_new = -dir_world / np.linalg.norm(dir_world)
@@ -469,6 +474,133 @@ def tooth_from_3d(path, tooth: int | None = None, level: float = 0.5) -> dict:
 
 
 # ---------------------------------------------------------------- model
+# ---------------------------------------------------------------- a jaw from one real X-ray (2D -> 3D)
+def jaw_from_xray(image, teeth_masks, jaw_mask=None, crown_vox: float = 16.0, depth_ratio: float = 0.95,
+                  bone_depth: float = 1.3, refine: bool = True) -> np.ndarray:
+    """A labelled 3D grid of a few teeth in their jaw bone (0 nothing, 1 bone, 2, 3, ... teeth left to right;
+    x = image right, y = depth, z = image up), from one real X-ray: the image and a mask (or polygon) per
+    tooth, crown and roots, e.g. the outlines in a panoramic or periapical dataset, or SAM's. `jaw_scene` and
+    `scripts/xray_jaw.py` take the grid as it is.
+
+    * The teeth keep the X-ray's outline, sizes, spacing and tilt. One X-ray has no depth, so each row of each
+      tooth is taken as round across (an ellipse `depth_ratio` as deep as it is wide), each root on its own:
+      a two-rooted molar has two round roots.
+    * A rough outline (a dataset's polygon round the whole tooth) is refined in the X-ray (`refine`): the tooth
+      is what is brighter than the bone round it inside the outline, so the roots come apart where the X-ray
+      shows bone between them.
+    * The bone is the X-ray's own bone: the bright, connected region below the alveolar crest (the line
+      through the teeth's necks), round the roots, unless `jaw_mask` gives it. Across, it is `bone_depth`
+      times as wide as the widest tooth.
+    * Lower jaw: crowns up, as the X-ray shows them. Upper teeth: flip the image and masks first.
+    * The grid is scaled so the middle tooth's crown is `crown_vox` voxels wide."""
+    import cv2
+    from scipy import ndimage
+    img = load_xray(image) if isinstance(image, (str, Path)) else np.asarray(image, np.float32)
+    if img.max() > 1.5:
+        img = img / 255.0
+    H, W = img.shape[:2]
+    masks = []
+    for m in teeth_masks:
+        if isinstance(m, (str, Path)):
+            m = cv2.imread(str(m), 0) > 127
+        m = np.asarray(m)
+        if m.ndim == 2 and m.shape == (H, W):
+            masks.append(m.astype(bool))
+        else:                                            # a polygon (x, y, x, y, ...) or (n, 2)
+            q = np.zeros((H, W), np.uint8)
+            cv2.fillPoly(q, [np.asarray(m, float).reshape(-1, 2).round().astype(np.int32)], 1)
+            masks.append(q.astype(bool))
+    masks.sort(key=lambda m: np.argwhere(m)[:, 1].mean())
+    if refine:
+        masks = [_refine_tooth(img, m) for m in masks]
+    # outlines drawn by hand overlap: each pixel goes to the tooth it is deepest inside
+    depth = np.stack([ndimage.distance_transform_edt(m) for m in masks])
+    owner = np.where(depth.max(0) > 0, depth.argmax(0), -1)
+    masks = [owner == k for k in range(len(masks))]
+    # the crop: the teeth, with room round them for the bone
+    ys, xs = np.nonzero(owner >= 0)
+    tall = ys.max() - ys.min()
+    y0, y1 = max(0, ys.min() - int(0.15 * tall)), min(H, ys.max() + int(0.35 * tall))
+    x0, x1 = max(0, xs.min() - int(0.15 * tall)), min(W, xs.max() + int(0.15 * tall))
+    img, masks = img[y0:y1, x0:x1], [m[y0:y1, x0:x1] for m in masks]
+    # crown width (px): the widest row in each tooth's top third
+    def crown_w(m):
+        r = np.nonzero(m.any(1))[0]
+        top = m[r[0]:r[0] + max(1, (r[-1] - r[0]) // 3)]
+        return float(top.sum(1).max())
+    s = crown_vox / crown_w(masks[len(masks) // 2])
+    # the bone, in the X-ray
+    if jaw_mask is None:
+        necks = []
+        for m in masks:
+            r = np.nonzero(m.any(1))[0]
+            necks.append((np.argwhere(m)[:, 1].mean(), r[0] + 0.33 * (r[-1] - r[0])))
+        necks.sort()
+        crest = np.interp(np.arange(img.shape[1]), [c for c, _ in necks], [n for _, n in necks])
+        blur = cv2.GaussianBlur(img.astype(np.float32), (0, 0), max(1.0, 2.0 / s * 0.25))
+        teeth_any = np.any(masks, axis=0)
+        soft = blur[~teeth_any]
+        thr = float(np.percentile(soft, 10))              # all but the darkest (air, soft tissue) below the crest
+        below = np.arange(img.shape[0])[:, None] >= crest[None, :]
+        bone = (blur > thr) & below
+        bone |= ndimage.binary_dilation(teeth_any, iterations=int(0.6 / s)) & below
+        bone = ndimage.binary_closing(bone, iterations=max(1, int(0.5 / s)))
+        lab, n = ndimage.label(bone)
+        if n:
+            bone = lab == (np.argmax(ndimage.sum(bone, lab, range(1, n + 1))) + 1)
+        bone = ndimage.binary_fill_holes(bone)
+    else:
+        jm = cv2.imread(str(jaw_mask), 0) > 127 if isinstance(jaw_mask, (str, Path)) else np.asarray(jaw_mask, bool)
+        bone = jm[y0:y1, x0:x1]
+    # down to the grid (x = image right, z = image up)
+    gw, gh = max(8, int(round(img.shape[1] * s))), max(8, int(round(img.shape[0] * s)))
+    small = lambda m: cv2.resize(m.astype(np.float32), (gw, gh), interpolation=cv2.INTER_AREA)[::-1].T > 0.5  # noqa: E731
+    teeth2 = [small(m) for m in masks]
+    bone2 = small(bone)
+    halfs = []
+    for t in teeth2:                                   # per row, each run: centre and half width
+        hw = 0.0
+        for z in range(t.shape[1]):
+            for a, b in _runs(t[:, z], 1):
+                hw = max(hw, (b - a) / 2)
+        halfs.append(hw)
+    D = int(np.ceil(2 * max(halfs) * max(depth_ratio, bone_depth))) + 6
+    yc = (D - 1) / 2
+    y = np.arange(D) - yc
+    out = np.zeros((gw, D, gh), np.uint8)
+    bh = max(halfs) * bone_depth
+    out[np.repeat(bone2[:, None, :], D, 1) & (np.abs(y)[None, :, None] <= bh)] = 1
+    for k, t in enumerate(teeth2):
+        for z in range(t.shape[1]):
+            for a, b in _runs(t[:, z], 1):
+                c, w = (a + b - 1) / 2, (b - a) / 2
+                xs_ = np.arange(a, b)
+                inside = ((xs_[:, None] - c) / w) ** 2 + (y[None, :] / (w * depth_ratio)) ** 2 <= 1.0
+                out[a:b, :, z][inside] = 2 + k
+    return out
+
+
+def _refine_tooth(img, m):
+    """The tooth inside a rough outline: brighter than halfway from the bone round it to the tooth's middle,
+    one piece, its pulp filled; the furcation between its roots, open below, stays out."""
+    import cv2
+    from scipy import ndimage
+    size = np.sqrt(m.sum())
+    region = ndimage.binary_dilation(m, iterations=max(1, int(0.04 * size)))
+    blur = cv2.GaussianBlur(np.asarray(img, np.float32), (0, 0), max(1.0, 0.012 * size))
+    ring = ndimage.binary_dilation(m, iterations=max(2, int(0.08 * size))) & ~m
+    core = ndimage.binary_erosion(m, iterations=max(1, int(0.1 * size)))
+    thr = 0.5 * (np.median(blur[ring]) + np.median(blur[core if core.any() else m]))   # halfway: bone to tooth
+    tooth = region & (blur > thr) & ndimage.binary_dilation(m, iterations=max(1, int(0.02 * size)))
+    tooth = ndimage.binary_opening(tooth, iterations=max(1, int(0.015 * size)))
+    lab, n = ndimage.label(tooth)
+    if not n:
+        return m
+    tooth = lab == (np.argmax(ndimage.sum(tooth, lab, range(1, n + 1))) + 1)
+    tooth = ndimage.binary_fill_holes(ndimage.binary_closing(tooth, iterations=max(1, int(0.02 * size))))
+    return tooth if tooth.sum() > 0.4 * m.sum() else m
+
+
 def geometry_from_measurements(meas: dict, cube_half: float = 0.02) -> Geometry:
     """The task's cube-and-cones model with the tooth's proportions, scaled so the crown is the robot-size cube."""
     from .aloha_env import ALOHA_GEOMETRY
