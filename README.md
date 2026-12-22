@@ -252,17 +252,17 @@ and [dm_control](https://github.com/google-deepmind/dm_control). ACT and the ALO
 ---
 
 <!-- START -->
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-22
 
 1 stars · 0 forks · 0 open issues
 
 **Recent commits:**
 
-- 2026-12-21 · Cone cube jaw scene: rounded solid bone, continuous gum, X-ray view, tilted and covered teeth
-- 2026-12-21 · Cone cube jaw scene: plug and unplug the scanned tooth itself
-- 2026-12-21 · Cone cube jaw scene: plug the tooth back in between its neighbours
-- 2026-12-21 · Cone cube: take the tooth out of its jaw, from an X-ray 3D model
-- 2026-12-21 · Cone cube: build the tooth from your own X-ray, or from xray-sam3d's 3D output
+- 2026-12-21 · Explain the robot's plug and unplug movements in the preprint and README
+- 2026-12-21 · Preprint: shorten acknowledgments
+- 2026-12-21 · Add preprint: From a Dental X-ray to Robotic Tooth Extraction
+- 2026-12-21 · README: X-ray to the robot, end to end (box round each tooth -> 3D model -> plug / unplug)
+- 2026-12-21 · Cone cube: end to end from any X-ray (box round each tooth -> 3D model -> plug / unplug)
 
-**Files in repo:** 42
+**Files in repo:** 50
 <!-- END -->
