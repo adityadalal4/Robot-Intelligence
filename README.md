@@ -252,17 +252,17 @@ and [dm_control](https://github.com/google-deepmind/dm_control). ACT and the ALO
 ---
 
 <!-- START -->
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 1 stars · 0 forks · 0 open issues
 
 **Recent commits:**
 
+- 2026-12-22 · docs: daily README update
 - 2026-12-21 · Explain the robot's plug and unplug movements in the preprint and README
 - 2026-12-21 · Preprint: shorten acknowledgments
 - 2026-12-21 · Add preprint: From a Dental X-ray to Robotic Tooth Extraction
 - 2026-12-21 · README: X-ray to the robot, end to end (box round each tooth -> 3D model -> plug / unplug)
-- 2026-12-21 · Cone cube: end to end from any X-ray (box round each tooth -> 3D model -> plug / unplug)
 
 **Files in repo:** 50
 <!-- END -->
