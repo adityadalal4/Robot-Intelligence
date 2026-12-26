@@ -252,17 +252,17 @@ and [dm_control](https://github.com/google-deepmind/dm_control). ACT and the ALO
 ---
 
 <!-- START -->
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-26
 
 1 stars · 0 forks · 0 open issues
 
 **Recent commits:**
 
+- 2026-12-25 · docs: daily README update
 - 2026-12-24 · docs: daily README update
 - 2026-12-23 · docs: daily README update
 - 2026-12-22 · docs: daily README update
 - 2026-12-21 · Explain the robot's plug and unplug movements in the preprint and README
-- 2026-12-21 · Preprint: shorten acknowledgments
 
 **Files in repo:** 50
 <!-- END -->
